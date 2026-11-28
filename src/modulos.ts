@@ -16,6 +16,7 @@ import { pedidosRoutes } from "./routes/pedidos.js";
 import { despachosRoutes } from "./routes/despachos.js";
 import { instalacionesRoutes } from "./routes/instalaciones.js";
 import { garantiasRoutes } from "./routes/garantias.js";
+import { financiamientoRoutes } from "./routes/financiamiento.js";
 
 /**
  * Qué piezas tiene cada despliegue.
@@ -57,6 +58,12 @@ export const MODULOS = {
     prefijos: ["instalaciones", "garantias"],
     rutas: [instalacionesRoutes, garantiasRoutes],
   },
+  financiamiento: {
+    // Vender a plazos y cobrar cuota por cuota: el calendario, no la cuenta.
+    // Cuelga de los clientes, asi que pide comercial, igual que servicio.
+    prefijos: ["financiamientos", "cuotas", "recibos"],
+    rutas: [financiamientoRoutes],
+  },
 } as const;
 
 /**
@@ -66,6 +73,7 @@ export const MODULOS = {
  */
 export const REQUIERE: Partial<Record<keyof typeof MODULOS, (keyof typeof MODULOS)[]>> = {
   servicio: ["comercial"],
+  financiamiento: ["comercial"],
 };
 
 /**

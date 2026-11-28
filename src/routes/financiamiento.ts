@@ -1,0 +1,596 @@
+/**
+ * Financiamiento: vender a plazos, llevar la libreta y cobrar.
+ *
+ * El nucleo cobra CUENTAS (factura, abonos, saldo). Esto lleva un CALENDARIO:
+ * cuotas con su fecha, su seguro y su mora. Son dos formas distintas de deber
+ * plata y conviven: una ferreteria usa la primera, una automotriz las dos.
+ *
+ * Tres reglas que explican casi todo el archivo:
+ *
+ * 1. Nada es obligatorio salvo el cliente y un nombre. Se empieza con lo que
+ *    hay —una cuota y un pago— y el expediente se completa despues. Cuando un
+ *    dato falta, el sistema dice que falta; no inventa un numero.
+ * 2. El sistema suma, no opina. Avisa que una cuota vencio; no decide solo que
+ *    el cliente es moroso. Para eso esta el estado «diferida».
+ * 3. Un recibo se reparte entero. La suma de lo aplicado tiene que dar lo que
+ *    el cliente entrego: si no, los libros no se pueden explicar.
+ */
+
+import type { FastifyInstance } from "fastify";
+import { and, asc, desc, eq, inArray, isNull, sql, type AnyColumn, type SQL } from "drizzle-orm";
+import { z } from "zod";
+import { db } from "../db/client.js";
+import { customers } from "../db/schema.js";
+import {
+  financings,
+  installments,
+  financingReceipts,
+  financingApplications,
+} from "../db/schema-financiamiento.js";
+import { logActivity } from "../lib/activity-log.js";
+import { hoyEnElSalvador } from "../lib/fechas.js";
+import { getUserId } from "../lib/request-context.js";
+import { dia, texto } from "../lib/validar.js";
+import { resumenDeCredito } from "../financiamiento/cuentas.js";
+
+/** Un credito de mas de veinte millones de dolares es un dedazo, no una venta. */
+const TOPE_CENTAVOS = 2_000_000_000;
+const centavos = z.number().int().min(0).max(TOPE_CENTAVOS);
+/** Una aplicacion puede ser negativa: asi se SACA del saldo a favor para usarlo. */
+const centavosConSigno = z.number().int().min(-TOPE_CENTAVOS).max(TOPE_CENTAVOS);
+
+const camposCredito = {
+  description: z.string().trim().max(2000).nullish(),
+  priceCents: centavos.nullish(),
+  downPaymentCents: centavos.nullish(),
+  downPaymentAt: dia.nullish(),
+  installmentCents: centavos.nullish(),
+  insuranceCents: centavos.nullish(),
+  insuranceInsideInstallment: z.boolean().optional(),
+  lateFeeCents: centavos.nullish(),
+  graceDays: z.number().int().min(0).max(365).nullish(),
+  dueDayLabel: z.string().trim().max(120).nullish(),
+  periodicity: z.enum(["mensual", "trimestral"]).optional(),
+  annualRateMilli: z.number().int().min(0).max(100_000).nullish(),
+  creditorName: z.string().trim().max(200).nullish(),
+  notes: z.string().trim().max(4000).nullish(),
+};
+
+const crearCreditoSchema = z.object({
+  customerId: z.string().uuid("Falta decir de qué cliente es este crédito."),
+  label: texto("el nombre del crédito", 200),
+  ...camposCredito,
+});
+
+const editarCreditoSchema = z.object({
+  label: texto("el nombre del crédito", 200).optional(),
+  status: z.enum(["vigente", "liquidado", "anulado"]).optional(),
+  ...camposCredito,
+});
+
+const cuotaSchema = z.object({
+  dueDate: dia.nullish(),
+  expectedCents: centavos.nullish(),
+  insuranceCents: centavos.nullish(),
+  lateFeeCents: centavos.nullish(),
+  status: z.enum(["pendiente", "pagada", "diferida", "condonada"]).optional(),
+  note: z.string().trim().max(1000).nullish(),
+});
+
+const generarSchema = z.object({
+  cantidad: z.number().int().min(1, "Decí cuántas cuotas agregar.").max(360, "Son demasiadas cuotas de una vez."),
+  /** De donde arranca la primera. Vacia = sigue a la ultima que ya existe. */
+  desde: dia.optional(),
+  expectedCents: centavos.optional(),
+});
+
+const aplicacionSchema = z.object({
+  concept: z.enum(["cuota", "mora", "seguro", "capital", "favor"]),
+  amountCents: centavosConSigno,
+  installmentId: z.string().uuid().nullish(),
+});
+
+const reciboSchema = z.object({
+  paidOn: dia,
+  amountCents: centavos,
+  method: z.enum(["transferencia", "deposito", "efectivo", "cheque", "otro"]).optional(),
+  reference: z.string().trim().max(120).nullish(),
+  notes: z.string().trim().max(1000).nullish(),
+  aplicaciones: z.array(aplicacionSchema).min(1, "Decí a qué se aplica el pago."),
+});
+
+const anularSchema = z.object({
+  reason: z.string().trim().min(3, "Escribí por qué se anula (al menos unas palabras).").max(500),
+});
+
+const TILDES = "áéíóúüñÁÉÍÓÚÜÑ";
+const LLANAS = "aeiouunAEIOUUN";
+
+/**
+ * Buscar sin tildes y sin mayusculas.
+ *
+ * En las libretas viejas el mismo apellido aparece escrito de tres formas
+ * —«Guitiérrez», «Gutierrez», «Gutiérres»— y una clienta esta anotada como
+ * «Milagro del Cármen», con una tilde que no va. Un buscador literal no la
+ * encuentra nunca.
+ *
+ * Se hace con `translate`, que viene en Postgres, y no con la extension
+ * `unaccent`, que habria que instalar en la base de cada cliente: una cosa
+ * mas que puede faltar el dia del despliegue y que nadie sabria por que.
+ */
+function quitarTildes(s: string) {
+  let r = "";
+  for (const c of s) {
+    const i = TILDES.indexOf(c);
+    r += i === -1 ? c : (LLANAS[i] ?? c);
+  }
+  return r.toLowerCase();
+}
+
+/** Avanza una fecha un periodo, respetando los meses cortos: el 31 de enero cae el 28 de febrero. */
+function siguientePeriodo(d: string, mensual: boolean): string {
+  const [a, m, dd] = d.split("-").map(Number);
+  const meses = (m! - 1) + (mensual ? 1 : 3);
+  const anio = a! + Math.floor(meses / 12);
+  const mes = (meses % 12) + 1;
+  const ultimo = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+  const dia2 = Math.min(dd!, ultimo);
+  return `${anio}-${String(mes).padStart(2, "0")}-${String(dia2).padStart(2, "0")}`;
+}
+
+async function cargarCredito(id: string, hoy: string) {
+  const [credito] = await db
+    .select()
+    .from(financings)
+    .where(and(eq(financings.id, id), isNull(financings.deletedAt)))
+    .limit(1);
+  if (!credito) return null;
+
+  const cuotas = await db
+    .select()
+    .from(installments)
+    .where(and(eq(installments.financingId, id), isNull(installments.deletedAt)))
+    .orderBy(asc(installments.number));
+
+  const aplicaciones = await db
+    .select({ a: financingApplications })
+    .from(financingApplications)
+    .innerJoin(financingReceipts, eq(financingReceipts.id, financingApplications.receiptId))
+    .where(
+      and(
+        eq(financingApplications.financingId, id),
+        isNull(financingReceipts.deletedAt),
+        isNull(financingReceipts.annulledAt),
+      ),
+    );
+
+  return { credito, resumen: resumenDeCredito(credito, cuotas, aplicaciones.map((f) => f.a), hoy) };
+}
+
+export async function financiamientoRoutes(app: FastifyInstance) {
+  /**
+   * La lista: quien me debe.
+   *
+   * Es la pantalla que el dueño abre en la mañana, asi que ordena por lo que
+   * duele: primero los que deben mas. `q` busca por nombre, telefono y por lo
+   * que se vendio, sin tildes ni mayusculas —en las libretas viejas el mismo
+   * apellido aparece escrito de tres formas.
+   */
+  app.get("/financiamientos", async (req) => {
+    const { customerId, q, estado, incluirCerrados } = req.query as {
+      customerId?: string;
+      q?: string;
+      estado?: string;
+      incluirCerrados?: string;
+    };
+    const hoy = hoyEnElSalvador();
+
+    const condiciones: SQL[] = [isNull(financings.deletedAt), isNull(customers.deletedAt)];
+    if (customerId) condiciones.push(eq(financings.customerId, customerId));
+    if (incluirCerrados !== "true") condiciones.push(eq(financings.status, "vigente"));
+    if (q && q.trim()) {
+      const aguja = `%${quitarTildes(q.trim())}%`;
+      const plano = (col: AnyColumn) => sql`translate(lower(coalesce(${col}, '')), ${TILDES}, ${LLANAS})`;
+      condiciones.push(
+        sql`(${plano(customers.name)} LIKE ${aguja}
+          OR ${plano(financings.label)} LIKE ${aguja}
+          OR ${plano(financings.description)} LIKE ${aguja}
+          OR ${plano(customers.phone)} LIKE ${aguja})`,
+      );
+    }
+
+    const filas = await db
+      .select({ c: financings, clienteId: customers.id, clienteNombre: customers.name })
+      .from(financings)
+      .innerJoin(customers, eq(customers.id, financings.customerId))
+      .where(and(...condiciones))
+      .orderBy(asc(customers.name))
+      .limit(500);
+
+    if (filas.length === 0) return [];
+
+    const ids = filas.map((f) => f.c.id);
+    const cuotas = await db
+      .select()
+      .from(installments)
+      .where(and(inArray(installments.financingId, ids), isNull(installments.deletedAt)));
+    const aplicaciones = await db
+      .select({ a: financingApplications })
+      .from(financingApplications)
+      .innerJoin(financingReceipts, eq(financingReceipts.id, financingApplications.receiptId))
+      .where(
+        and(
+          inArray(financingApplications.financingId, ids),
+          isNull(financingReceipts.deletedAt),
+          isNull(financingReceipts.annulledAt),
+        ),
+      );
+
+    const lista = filas.map((f) => {
+      const r = resumenDeCredito(
+        f.c,
+        cuotas.filter((c) => c.financingId === f.c.id),
+        aplicaciones.map((x) => x.a).filter((a) => a.financingId === f.c.id),
+        hoy,
+      );
+      // La lista no manda la libreta entera: son 500 créditos por 72 cuotas.
+      return {
+        id: f.c.id,
+        label: f.c.label,
+        description: f.c.description,
+        installmentCents: f.c.installmentCents,
+        customer: { id: f.clienteId, name: f.clienteNombre },
+        estado: r.estado,
+        facturadoCents: r.facturadoCents,
+        pagadoCents: r.pagadoCents,
+        vencidoCents: r.vencidoCents,
+        cuotasVencidas: r.cuotasVencidas,
+        diferidoCents: r.diferidoCents,
+        moraPendienteCents: r.moraPendienteCents,
+        favorCents: r.favorCents,
+        faltaTotalCents: r.faltaTotalCents,
+        debeHoyCents: r.debeHoyCents,
+      };
+    });
+
+    const filtrada = estado && estado !== "todos" ? lista.filter((l) => l.estado === estado) : lista;
+    return filtrada.sort((a, b) => b.debeHoyCents - a.debeHoyCents);
+  });
+
+  app.post("/financiamientos", async (req, reply) => {
+    const datos = crearCreditoSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const [cliente] = await db
+      .select({ id: customers.id })
+      .from(customers)
+      .where(and(eq(customers.id, datos.data.customerId), isNull(customers.deletedAt)))
+      .limit(1);
+    if (!cliente) return reply.code(404).send({ error: "Ese cliente no existe." });
+
+    const userId = getUserId(req);
+    const creado = await db.transaction(async (tx) => {
+      const [fila] = await tx.insert(financings).values({ ...datos.data, createdBy: userId }).returning();
+      await logActivity(tx, {
+        userId,
+        entity: "financing",
+        entityId: fila!.id,
+        action: "create",
+        newValues: fila,
+      });
+      return fila!;
+    });
+    return reply.code(201).send(creado);
+  });
+
+  /** La ficha completa: el credito, su libreta y los totales calculados. */
+  app.get("/financiamientos/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const cargado = await cargarCredito(id, hoyEnElSalvador());
+    if (!cargado) return reply.code(404).send({ error: "Ese crédito no existe." });
+    return { ...cargado.credito, ...cargado.resumen };
+  });
+
+  app.patch("/financiamientos/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = editarCreditoSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const [antes] = await db
+      .select()
+      .from(financings)
+      .where(and(eq(financings.id, id), isNull(financings.deletedAt)))
+      .limit(1);
+    if (!antes) return reply.code(404).send({ error: "Ese crédito no existe." });
+
+    const userId = getUserId(req);
+    return db.transaction(async (tx) => {
+      const [fila] = await tx
+        .update(financings)
+        .set({ ...datos.data, updatedAt: new Date() })
+        .where(eq(financings.id, id))
+        .returning();
+      await logActivity(tx, {
+        userId,
+        entity: "financing",
+        entityId: id,
+        action: "update",
+        oldValues: antes,
+        newValues: fila,
+      });
+      return fila!;
+    });
+  });
+
+  /** Baja logica, como todo en el sistema: el credito deja de verse y nada se pierde. */
+  app.delete("/financiamientos/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const userId = getUserId(req);
+    const [fila] = await db
+      .update(financings)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(financings.id, id), isNull(financings.deletedAt)))
+      .returning();
+    if (!fila) return reply.code(404).send({ error: "Ese crédito no existe." });
+    await logActivity(db, { userId, entity: "financing", entityId: id, action: "delete", oldValues: fila });
+    return { ok: true };
+  });
+
+  /**
+   * Agregar filas a la libreta.
+   *
+   * Nadie va a teclear 72 fechas a mano. Esto arma las que faltan siguiendo la
+   * periodicidad del credito; despues cada fila se corrige sola si hace falta,
+   * porque la vida real no respeta el calendario.
+   */
+  app.post("/financiamientos/:id/cuotas", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = generarSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const [credito] = await db
+      .select()
+      .from(financings)
+      .where(and(eq(financings.id, id), isNull(financings.deletedAt)))
+      .limit(1);
+    if (!credito) return reply.code(404).send({ error: "Ese crédito no existe." });
+
+    const existentes = await db
+      .select()
+      .from(installments)
+      .where(and(eq(installments.financingId, id), isNull(installments.deletedAt)))
+      .orderBy(desc(installments.number))
+      .limit(1);
+
+    const ultima = existentes[0];
+    const mensual = (credito.periodicity ?? "mensual") === "mensual";
+    let fecha = datos.data.desde ?? (ultima?.dueDate ? siguientePeriodo(ultima.dueDate, mensual) : null);
+    let numero = (ultima?.number ?? 0) + 1;
+    const esperado = datos.data.expectedCents ?? credito.installmentCents ?? null;
+
+    const nuevas = [];
+    for (let i = 0; i < datos.data.cantidad; i++) {
+      nuevas.push({
+        financingId: id,
+        number: numero,
+        dueDate: fecha,
+        expectedCents: esperado,
+        insuranceCents: credito.insuranceCents ?? null,
+        createdBy: getUserId(req),
+      });
+      numero++;
+      if (fecha) fecha = siguientePeriodo(fecha, mensual);
+    }
+
+    const filas = await db.insert(installments).values(nuevas).returning();
+    return reply.code(201).send(filas);
+  });
+
+  app.patch("/cuotas/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = cuotaSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const [antes] = await db
+      .select()
+      .from(installments)
+      .where(and(eq(installments.id, id), isNull(installments.deletedAt)))
+      .limit(1);
+    if (!antes) return reply.code(404).send({ error: "Esa cuota no existe." });
+
+    const userId = getUserId(req);
+    return db.transaction(async (tx) => {
+      const [fila] = await tx
+        .update(installments)
+        .set({ ...datos.data, updatedAt: new Date() })
+        .where(eq(installments.id, id))
+        .returning();
+      await logActivity(tx, {
+        userId,
+        entity: "installment",
+        entityId: id,
+        action: "update",
+        oldValues: antes,
+        newValues: fila,
+      });
+      return fila!;
+    });
+  });
+
+  app.delete("/cuotas/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const [fila] = await db
+      .update(installments)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(installments.id, id), isNull(installments.deletedAt)))
+      .returning();
+    if (!fila) return reply.code(404).send({ error: "Esa cuota no existe." });
+    await logActivity(db, {
+      userId: getUserId(req),
+      entity: "installment",
+      entityId: id,
+      action: "delete",
+      oldValues: fila,
+    });
+    return { ok: true };
+  });
+
+  /**
+   * Registrar un pago.
+   *
+   * Entra UN monto —lo que el cliente entrego de verdad— y se reparte entre
+   * cuota, mora, seguro, abono a capital y lo que quede a favor. El reparto
+   * tiene que sumar exactamente lo entregado: lo que sobra se guarda como
+   * «favor», y para USAR un saldo a favor viejo se manda una aplicacion de
+   * concepto «favor» en NEGATIVO, que es sacarlo de la bolsa.
+   *
+   * Se avisa antes que impedir, salvo donde los libros quedarian sin
+   * explicacion: ahi si se impide.
+   */
+  app.post("/financiamientos/:id/recibos", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = reciboSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const hoy = hoyEnElSalvador();
+    const cargado = await cargarCredito(id, hoy);
+    if (!cargado) return reply.code(404).send({ error: "Ese crédito no existe." });
+
+    const { aplicaciones, ...recibo } = datos.data;
+    const repartido = aplicaciones.reduce((t, a) => t + a.amountCents, 0);
+    if (repartido !== recibo.amountCents) {
+      const falta = recibo.amountCents - repartido;
+      return reply.code(400).send({
+        error:
+          falta > 0
+            ? `Quedan ${(falta / 100).toFixed(2)} sin asignar. Mandalos a una cuota, a la mora, a capital o dejalos a favor del cliente.`
+            : `Se repartieron ${(-falta / 100).toFixed(2)} de más de lo que el cliente entregó.`,
+      });
+    }
+
+    const sacadoDelFavor = -aplicaciones
+      .filter((a) => a.concept === "favor" && a.amountCents < 0)
+      .reduce((t, a) => t + a.amountCents, 0);
+    if (sacadoDelFavor > cargado.resumen.favorCents) {
+      return reply.code(400).send({
+        error: `El cliente tiene ${(cargado.resumen.favorCents / 100).toFixed(2)} a favor y se están usando ${(sacadoDelFavor / 100).toFixed(2)}.`,
+      });
+    }
+
+    const idsCuota = aplicaciones.map((a) => a.installmentId).filter((x): x is string => !!x);
+    if (idsCuota.length) {
+      const propias = new Set(cargado.resumen.cuotas.map((c) => c.id));
+      const ajena = idsCuota.find((x) => !propias.has(x));
+      if (ajena) return reply.code(400).send({ error: "Una de las cuotas no es de este crédito." });
+    }
+
+    const userId = getUserId(req);
+    const guardado = await db.transaction(async (tx) => {
+      const [fila] = await tx
+        .insert(financingReceipts)
+        .values({ ...recibo, customerId: cargado.credito.customerId, createdBy: userId })
+        .returning();
+      await tx.insert(financingApplications).values(
+        aplicaciones.map((a) => ({
+          receiptId: fila!.id,
+          financingId: id,
+          installmentId: a.installmentId ?? null,
+          concept: a.concept,
+          amountCents: a.amountCents,
+          createdBy: userId,
+        })),
+      );
+      await logActivity(tx, {
+        userId,
+        entity: "financing_receipt",
+        entityId: fila!.id,
+        action: "create",
+        newValues: { recibo: fila, aplicaciones },
+      });
+      return fila!;
+    });
+
+    const despues = await cargarCredito(id, hoy);
+    return reply.code(201).send({ recibo: guardado, resumen: despues?.resumen });
+  });
+
+  /** Un recibo equivocado no se borra: se anula con su motivo y deja de contar. */
+  app.post("/recibos/:id/anular", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = anularSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const userId = getUserId(req);
+    const [fila] = await db
+      .update(financingReceipts)
+      .set({ annulledAt: new Date(), annulledBy: userId, annulReason: datos.data.reason })
+      .where(
+        and(
+          eq(financingReceipts.id, id),
+          isNull(financingReceipts.deletedAt),
+          isNull(financingReceipts.annulledAt),
+        ),
+      )
+      .returning();
+    if (!fila) return reply.code(404).send({ error: "Ese pago no existe o ya estaba anulado." });
+
+    await logActivity(db, {
+      userId,
+      entity: "financing_receipt",
+      entityId: id,
+      action: "update",
+      newValues: { anulado: true, motivo: datos.data.reason },
+    });
+    return fila;
+  });
+
+  /**
+   * El estado de cuenta: el papel que se le entrega al cliente.
+   *
+   * No lleva las notas internas de las cuotas. En la libreta una fila puede
+   * decir «a verificar» o «mora cancelada con abono»; eso es para quien cobra.
+   * Un papel que ve el cliente con apuntes internos tarde o temprano dice algo
+   * que no debia.
+   */
+  app.get("/financiamientos/:id/estado-cuenta", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const hoy = hoyEnElSalvador();
+    const cargado = await cargarCredito(id, hoy);
+    if (!cargado) return reply.code(404).send({ error: "Ese crédito no existe." });
+
+    const [cliente] = await db
+      .select({ id: customers.id, name: customers.name, phone: customers.phone })
+      .from(customers)
+      .where(eq(customers.id, cargado.credito.customerId))
+      .limit(1);
+
+    const r = cargado.resumen;
+    return {
+      corte: hoy,
+      cliente,
+      credito: {
+        label: cargado.credito.label,
+        description: cargado.credito.description,
+        installmentCents: cargado.credito.installmentCents,
+        dueDayLabel: cargado.credito.dueDayLabel,
+      },
+      llevaPagadoCents: r.pagadoCents,
+      cuotasPagadas: r.cuotas.filter((c) => c.faltanteCents === 0 && (c.expectedCents ?? 0) > 0).length,
+      leFaltaPagarCents: r.faltaTotalCents,
+      /** Cuando no hay precio cargado, esto explica por que no hay total. */
+      faltaElPrecio: r.faltaTotalCents === null,
+      vencidoCents: r.vencidoCents,
+      diferidoCents: r.diferidoCents,
+      moraPendienteCents: r.moraPendienteCents,
+      favorCents: r.favorCents,
+      estado: r.estado,
+      cuotas: r.cuotas.map((c) => ({
+        number: c.number,
+        dueDate: c.dueDate,
+        expectedCents: c.expectedCents,
+        pagadoCents: c.pagadoCents,
+        status: c.status,
+      })),
+    };
+  });
+}
