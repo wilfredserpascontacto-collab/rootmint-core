@@ -80,8 +80,13 @@ API y `scripts/probar-entrada.mjs` recorre las pantallas en un navegador.
 
 ## Qué falta a propósito
 
-Siguiente bloque según el doc: `jobs`, `receivables`, `payments`. Después,
-`fiscal_documents` (integración con Hacienda, la parte más delicada).
+Siguiente bloque según el doc: `jobs`. Después, `fiscal_documents`
+(integración con Hacienda, la parte más delicada).
+
+Cobrar ya está, en dos formas que conviven:
+
+- **Cuentas** (`pagos.ts`, módulo comercial): una factura se cobra en uno o varios abonos. Es lo que necesita quien vende a 30 días.
+- **Calendario** (`financiamiento.ts`, módulo financiamiento): cuotas con su fecha, su seguro y su mora. Es lo que necesita quien vende a plazos. No entra por defecto; se enciende con `ROOTMINT_MODULES=comercial,financiamiento`.
 
 ## Rutas
 
@@ -91,6 +96,10 @@ Siguiente bloque según el doc: `jobs`, `receivables`, `payments`. Después,
 - `GET/POST /catalog-items`, `GET/PATCH/DELETE /catalog-items/:id`
 - `GET/POST /quotes` (filtra por `?customerId=`), `GET /quotes/:id`,
   `PATCH /quotes/:id/status`, `DELETE /quotes/:id`
+- `GET/POST /financiamientos` (filtra por `?customerId=`, `?q=`, `?estado=`), `GET/PATCH/DELETE /financiamientos/:id`
+- `POST /financiamientos/:id/cuotas`, `PATCH/DELETE /cuotas/:id`
+- `POST /financiamientos/:id/recibos`, `POST /recibos/:id/anular`
+- `GET /financiamientos/:id/estado-cuenta`
 
 Todo `DELETE` es baja lógica (`deleted_at`), nunca borrado físico. Todo
 `GET` de lista acepta `?includeInactive=true` para ver también los dados
