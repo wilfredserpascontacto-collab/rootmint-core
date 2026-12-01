@@ -152,6 +152,27 @@ export function faltaDeCuota(c: Cuota, seguroAparte: boolean) {
 }
 
 /**
+ * Como se lee el estado de una cuota en pantalla.
+ *
+ * El estado guardado dice lo que alguien DECIDIO —diferida por acuerdo,
+ * condonada— y eso manda siempre. Para todo lo demas gana la aritmetica: una
+ * cuota cuyo faltante es cero esta pagada, diga lo que diga la columna. Antes
+ * una cuota cobrada completa seguia rotulada «Pendiente», y eso en un estado
+ * de cuenta que ve el cliente no es un detalle: es una discusion.
+ */
+export function estadoVisible(
+  c: { status: EstadoCuota; expectedCents: number | null; dueDate: string | null },
+  faltante: number,
+  hoy?: string,
+): { texto: string; clase: string } {
+  if (c.status === "diferida") return { texto: "Diferida por acuerdo", clase: "pronto" };
+  if (c.status === "condonada") return { texto: "Condonada", clase: "" };
+  if ((c.expectedCents ?? 0) > 0 && faltante <= 0) return { texto: "Pagada", clase: "si" };
+  if (hoy && c.dueDate && c.dueDate <= hoy) return { texto: "Vencida", clase: "no" };
+  return { texto: "Pendiente", clase: "" };
+}
+
+/**
  * El reparto que propone el sistema cuando entra un pago.
  *
  * Se paga como se cobra de verdad: de la cuota mas vieja a la mas nueva, y

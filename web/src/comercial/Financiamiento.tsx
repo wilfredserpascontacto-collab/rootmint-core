@@ -4,7 +4,7 @@ import { api, money, cents, centsOrNull, dia, hoySV, type Customer } from "./api
 import { useData, ErrorBox, Empty, Field, Header } from "./piezas";
 import {
   CONCEPTO, ESTADO_CREDITO, ESTADO_CUOTA, METODO_PAGO,
-  faltaDeCuota, repartoSugerido,
+  estadoVisible, faltaDeCuota, repartoSugerido,
   type Aplicacion, type Concepto, type Credito, type CreditoEnLista, type Cuota, type EstadoDeCuenta,
 } from "./financiamiento-api";
 
@@ -125,7 +125,7 @@ export function Financiamientos() {
               <thead>
                 <tr>
                   <th>Cliente</th><th>Qué se vendió</th><th>Estado</th>
-                  <th className="c-num">Debe hoy</th><th className="c-num">Lleva pagado</th>
+                  <th className="c-num">Debe hoy</th><th className="c-num">Abonado</th>
                   <th className="c-num">Le falta</th><th></th>
                 </tr>
               </thead>
@@ -561,9 +561,7 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
                       {falta.total > 0 ? <strong>{money(falta.total)}</strong> : "—"}
                     </td>
                     <td>
-                      <span className={"c-chip " + (c.status === "pagada" ? "si" : c.status === "diferida" ? "pronto" : c.vencida ? "no" : "")}>
-                        {ESTADO_CUOTA[c.status]}
-                      </span>
+                      {(() => { const e = estadoVisible(c, falta.total); return <span className={"c-chip " + (c.vencida ? "no" : e.clase)}>{c.vencida ? "Vencida" : e.texto}</span>; })()}
                       {c.note && <small>{c.note}</small>}
                     </td>
                     <td><button type="button" className="c-link" onClick={() => { setFalla(""); setEditando(c); }}>Corregir</button></td>
@@ -635,10 +633,109 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
   );
 }
 
+/**
+ * Corregir el credito.
+ *
+ * Es la otra mitad de la promesa del modulo. Si se puede empezar sin el
+ * contrato completo, tiene que poderse completar despues sin pedirle nada a
+ * nadie: el dia que aparece el papel, alguien escribe el precio y el total
+ * deja de decir «falta el precio».
+ */
+function CorregirCredito({ credito, cerrar, alGuardar }: { credito: Credito; cerrar: () => void; alGuardar: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [falla, setFalla] = useState("");
+
+  async function guardar(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (busy) return;
+    setBusy(true); setFalla("");
+    const f = new FormData(e.currentTarget);
+    const t = (k: string) => String(f.get(k) ?? "").trim();
+    const plata = (k: string) => { const v = t(k); return v === "" ? null : cents(v); };
+    try {
+      await api("/financiamientos/" + credito.id, "PATCH", {
+        label: t("label"),
+        description: t("description") || null,
+        priceCents: plata("priceCents"),
+        downPaymentCents: plata("downPaymentCents"),
+        downPaymentAt: t("downPaymentAt") || null,
+        installmentCents: plata("installmentCents"),
+        insuranceCents: plata("insuranceCents"),
+        insuranceInsideInstallment: f.get("insuranceInsideInstallment") === "on",
+        lateFeeCents: plata("lateFeeCents"),
+        dueDayLabel: t("dueDayLabel") || null,
+        periodicity: t("periodicity"),
+        creditorName: t("creditorName") || null,
+        status: t("status"),
+        notes: t("notes") || null,
+      });
+      alGuardar();
+      cerrar();
+    } catch (err) { setFalla((err as Error).message); setBusy(false); }
+  }
+
+  const v = (c: number | null) => (c === null ? "" : aTexto(c));
+
+  return (
+    <div className="c-overlay">
+      <section className="c-modal" role="dialog" aria-modal="true" aria-label="Corregir el crédito">
+        <div className="c-modal-head">
+          <h2>Corregir el crédito</h2>
+          <button type="button" onClick={cerrar} aria-label="Cerrar">×</button>
+        </div>
+        <form onSubmit={guardar}>
+          <div className="c-form-grid">
+            <Field label="Nombre del crédito" wide><input name="label" required maxLength={200} defaultValue={credito.label} /></Field>
+            <Field label="Descripción" wide><input name="description" maxLength={2000} defaultValue={credito.description ?? ""} /></Field>
+            <Field label="Precio de venta (USD)"><input name="priceCents" inputMode="decimal" defaultValue={v(credito.priceCents)} placeholder="Sin cargar" /></Field>
+            <Field label="Prima (USD)"><input name="downPaymentCents" inputMode="decimal" defaultValue={v(credito.downPaymentCents)} /></Field>
+            <Field label="Fecha de la prima"><input name="downPaymentAt" type="date" defaultValue={credito.downPaymentAt ?? ""} /></Field>
+            <Field label="Cuota (USD)"><input name="installmentCents" inputMode="decimal" defaultValue={v(credito.installmentCents)} /></Field>
+            <Field label="Seguro por cuota (USD)"><input name="insuranceCents" inputMode="decimal" defaultValue={v(credito.insuranceCents)} /></Field>
+            <Field label="Mora por cuota atrasada (USD)"><input name="lateFeeCents" inputMode="decimal" defaultValue={v(credito.lateFeeCents)} /></Field>
+            <Field label="Cada cuánto paga">
+              <select name="periodicity" defaultValue={credito.periodicity}>
+                <option value="mensual">Cada mes</option>
+                <option value="trimestral">Cada tres meses</option>
+              </select>
+            </Field>
+            <Field label="Qué día paga"><input name="dueDayLabel" maxLength={120} defaultValue={credito.dueDayLabel ?? ""} /></Field>
+            <Field label="A nombre de quién está el contrato"><input name="creditorName" maxLength={200} defaultValue={credito.creditorName ?? ""} /></Field>
+            <Field label="Estado del crédito">
+              <select name="status" defaultValue={credito.status}>
+                <option value="vigente">Vigente</option>
+                <option value="liquidado">Liquidado</option>
+                <option value="anulado">Anulado</option>
+              </select>
+            </Field>
+            <div className="c-field wide">
+              <label className="c-check">
+                <input type="checkbox" name="insuranceInsideInstallment" defaultChecked={credito.insuranceInsideInstallment} />
+                El seguro ya va incluido dentro de la cuota
+              </label>
+            </div>
+            <Field label="Notas" wide><textarea name="notes" rows={3} maxLength={4000} defaultValue={credito.notes ?? ""} /></Field>
+          </div>
+          <p className="c-ficha-nota">
+            Cambiar la cuota acá no reescribe las cuotas que ya están en el calendario: esas se corrigen
+            una por una, abajo. Es a propósito, porque las que ya se cobraron se cobraron por lo que decían.
+          </p>
+          <ErrorBox message={falla} />
+          <div className="c-actions">
+            <button type="button" onClick={cerrar}>Cancelar</button>
+            <button className="c-primary" disabled={busy}>{busy ? "Guardando…" : "Guardar"}</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+}
+
 /** La ficha completa de un crédito: lo que debe, la libreta y el formulario de pago. */
 export function FichaFinanciamiento() {
   const { id } = useParams();
   const d = useData<Credito>("/financiamientos/" + id);
+  const [corrigiendo, setCorrigiendo] = useState(false);
   const c = d.data;
 
   return (
@@ -655,13 +752,14 @@ export function FichaFinanciamiento() {
 
           <div className="c-statusbar">
             <Chip estado={c.estado} />
+            <button type="button" className="c-link" onClick={() => setCorrigiendo(true)}>Corregir el crédito</button>
             <Link className="c-link" to={"/comercial/clientes/" + c.customerId}>Ver el expediente del cliente →</Link>
             {c.creditorName && <span>Contrato a nombre de {c.creditorName}</span>}
             {c.dueDayLabel && <span>Paga {c.dueDayLabel}</span>}
           </div>
 
           <div className="c-resumen">
-            <div><span>Lleva pagado</span><strong>{money(c.pagadoCents)}</strong></div>
+            <div><span>Abonado al crédito</span><strong>{money(c.pagadoCents)}</strong><small>Sin contar seguro ni mora.</small></div>
             <div className={c.debeHoyCents > 0 ? "c-debe" : "c-ok"}>
               <span>Debe hoy</span>
               <strong>{c.debeHoyCents > 0 ? money(c.debeHoyCents) : "Nada"}</strong>
@@ -676,7 +774,8 @@ export function FichaFinanciamiento() {
             {c.faltaTotalCents === null && (
               <li>
                 No se puede decir cuánto le falta en total porque el crédito no tiene precio de venta cargado.
-                Mientras tanto sí se pueden anotar pagos: para eso está. <Link to="#" onClick={(e) => e.preventDefault()}>Agregá el precio</Link> cuando aparezca el contrato.
+                Mientras tanto sí se pueden anotar pagos: para eso está. Cuando aparezca el contrato,
+                agregalo en <strong>Corregir el crédito</strong>, aquí arriba.
               </li>
             )}
             {c.diferidoCents > 0 && (
@@ -692,6 +791,8 @@ export function FichaFinanciamiento() {
               <li>{money(c.capitalAbonadoCents)} abonados a capital. Acortan el crédito, pero no adelantan cuotas: las fechas siguen igual.</li>
             )}
           </ul>
+
+          {corrigiendo && <CorregirCredito credito={c} cerrar={() => setCorrigiendo(false)} alGuardar={d.reload} />}
 
           <AnotarPago credito={c} alGuardar={d.reload} />
           <div style={{ height: 24 }} />
@@ -797,7 +898,7 @@ export function EstadoCuentaFinanciamiento() {
                   <td>{c.dueDate ? dia(c.dueDate) : "—"}</td>
                   <td className="c-num">{c.expectedCents === null ? "—" : money(c.expectedCents)}</td>
                   <td className="c-num">{money(c.pagadoCents)}</td>
-                  <td>{ESTADO_CUOTA[c.status]}</td>
+                  <td>{estadoVisible(c, Math.max(0, (c.expectedCents ?? 0) - c.pagadoCents), x.corte).texto}</td>
                 </tr>
               ))}
             </tbody>
