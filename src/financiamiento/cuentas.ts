@@ -99,6 +99,18 @@ export function resumenDeCredito(
   const moraGeneradaCents = suma((v) => v.lateFeeCents ?? 0);
   const moraPagadaCents = suma((v) => v.moraPagadaCents);
   const moraPendienteCents = Math.max(0, moraGeneradaCents - moraPagadaCents);
+  const seguroPagadoCents = suma((v) => v.seguroPagadoCents);
+
+  /**
+   * Lo que el cliente entrego de verdad por este credito.
+   *
+   * No es lo mismo que `pagadoCents`, y confundirlos es una discusion con el
+   * cliente enfrente: `pagadoCents` es lo que bajo la deuda, mientras que aca
+   * entra tambien el seguro, la mora y lo que quedo a su favor. Quien pago
+   * 10,589 no quiere leer que «lleva pagado 9,569» sin que nadie le explique
+   * a donde se fue la diferencia.
+   */
+  const entregadoCents = aplicaciones.reduce((t, a) => t + a.amountCents, 0);
 
   const capitalAbonadoCents = aplicaciones
     .filter((a) => a.concept === "capital")
@@ -133,6 +145,8 @@ export function resumenDeCredito(
     moraGeneradaCents,
     moraPagadaCents,
     moraPendienteCents,
+    seguroPagadoCents,
+    entregadoCents,
     capitalAbonadoCents,
     favorCents,
     faltaTotalCents,
