@@ -574,6 +574,9 @@ export async function financiamientoRoutes(app: FastifyInstance) {
         installmentCents: cargado.credito.installmentCents,
         dueDayLabel: cargado.credito.dueDayLabel,
       },
+      /** Lo que de verdad entrego, seguro y mora incluidos: el numero que el cliente reconoce. */
+      entregadoCents: r.entregadoCents,
+      seguroPagadoCents: r.seguroPagadoCents,
       llevaPagadoCents: r.pagadoCents,
       cuotasPagadas: r.cuotas.filter((c) => c.faltanteCents === 0 && (c.expectedCents ?? 0) > 0).length,
       leFaltaPagarCents: r.faltaTotalCents,
