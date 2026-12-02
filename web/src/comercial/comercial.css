@@ -81,3 +81,20 @@
 /* Un sí/no con su texto al lado, del tamaño que un dedo acierta en una tablet. */
 #commercial .c-check{display:flex;align-items:center;gap:10px;margin:10px 0 4px;cursor:pointer;font-weight:600}
 #commercial .c-check input{width:22px;height:22px;flex:0 0 auto;cursor:pointer}
+
+/* --- Financiamiento: el reparto de un pago ------------------------------- */
+/*
+ * Entra un monto y se reparte. Cada renglón dice a qué se aplica, a cuál cuota
+ * y cuánto; en teléfono se apilan, porque un selector de cuotas aplastado en
+ * una columna de 90px no se acierta con el dedo.
+ */
+#commercial .c-reparto{grid-column:1/-1;margin-top:6px;padding:16px;background:#f8f9f5;border:1px solid #e4e8dd;border-radius:6px}
+#commercial .c-reparto .c-section-head{margin-bottom:10px}
+#commercial .c-reparto .c-section-head>span{font-size:12px;color:var(--muted)}
+#commercial .c-reparto-filas{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+#commercial .c-reparto-filas li{display:grid;grid-template-columns:minmax(120px,1fr) minmax(150px,1.4fr) 120px auto;gap:8px;align-items:center}
+#commercial .c-reparto-filas input,#commercial .c-reparto-filas select{padding:8px 10px;font-size:14px}
+#commercial .c-reparto-filas input.c-num{text-align:right}
+#commercial .c-reparto-pie{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid #e4e8dd;font-size:13px}
+#commercial .c-reparto-pie>span:first-child{font-weight:600;font-variant-numeric:tabular-nums}
+@media (max-width:760px){#commercial .c-reparto-filas li{grid-template-columns:1fr 1fr;gap:6px}#commercial .c-reparto-filas li>select:first-child{grid-column:1/-1}}

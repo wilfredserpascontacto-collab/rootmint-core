@@ -127,15 +127,23 @@ function quitarTildes(s: string) {
   return r.toLowerCase();
 }
 
-/** Avanza una fecha un periodo, respetando los meses cortos: el 31 de enero cae el 28 de febrero. */
-function siguientePeriodo(d: string, mensual: boolean): string {
-  const [a, m, dd] = d.split("-").map(Number);
-  const meses = (m! - 1) + (mensual ? 1 : 3);
-  const anio = a! + Math.floor(meses / 12);
-  const mes = (meses % 12) + 1;
+/**
+ * La fecha que cae `meses` despues de `base`, en el dia `ancla`.
+ *
+ * El ancla importa y es la razon de que esto no encadene una fecha con la
+ * siguiente. Un credito que se paga «29 de cada mes» no tiene 29 de febrero:
+ * esa cuota cae el 28. Pero si la siguiente se calculara sumandole un mes al
+ * 28, marzo caeria el 28, y abril tambien, y el calendario entero quedaria
+ * corrido un dia para siempre. Con el ancla, febrero cae el 28 y marzo vuelve
+ * al 29, que es lo que dice el contrato.
+ */
+function enElPeriodo(base: string, meses: number, ancla: number): string {
+  const [a, m] = base.split("-").map(Number);
+  const indice = a! * 12 + (m! - 1) + meses;
+  const anio = Math.floor(indice / 12);
+  const mes = (indice % 12) + 1;
   const ultimo = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
-  const dia2 = Math.min(dd!, ultimo);
-  return `${anio}-${String(mes).padStart(2, "0")}-${String(dia2).padStart(2, "0")}`;
+  return `${anio}-${String(mes).padStart(2, "0")}-${String(Math.min(ancla, ultimo)).padStart(2, "0")}`;
 }
 
 async function cargarCredito(id: string, hoy: string) {
@@ -364,7 +372,23 @@ export async function financiamientoRoutes(app: FastifyInstance) {
 
     const ultima = existentes[0];
     const mensual = (credito.periodicity ?? "mensual") === "mensual";
-    let fecha = datos.data.desde ?? (ultima?.dueDate ? siguientePeriodo(ultima.dueDate, mensual) : null);
+    const paso = mensual ? 1 : 3;
+
+    // El dia del mes lo manda la PRIMERA cuota, no la ultima. Si la de febrero
+    // quedo en 28 porque el mes es corto, las que siguen vuelven al 29.
+    const [primera] = await db
+      .select({ dueDate: installments.dueDate })
+      .from(installments)
+      .where(and(eq(installments.financingId, id), isNull(installments.deletedAt)))
+      .orderBy(asc(installments.number))
+      .limit(1);
+
+    const base = datos.data.desde ?? ultima?.dueDate ?? null;
+    const ancla = Number((datos.data.desde ?? primera?.dueDate ?? "").slice(8, 10)) || null;
+    // Con fecha dada, la primera nueva es esa misma; sin ella, un periodo
+    // despues de la ultima que ya existe.
+    const salto = datos.data.desde ? 0 : 1;
+
     let numero = (ultima?.number ?? 0) + 1;
     const esperado = datos.data.expectedCents ?? credito.installmentCents ?? null;
 
@@ -373,13 +397,12 @@ export async function financiamientoRoutes(app: FastifyInstance) {
       nuevas.push({
         financingId: id,
         number: numero,
-        dueDate: fecha,
+        dueDate: base && ancla ? enElPeriodo(base, (i + salto) * paso, ancla) : null,
         expectedCents: esperado,
         insuranceCents: credito.insuranceCents ?? null,
         createdBy: getUserId(req),
       });
       numero++;
-      if (fecha) fecha = siguientePeriodo(fecha, mensual);
     }
 
     const filas = await db.insert(installments).values(nuevas).returning();
@@ -574,6 +597,9 @@ export async function financiamientoRoutes(app: FastifyInstance) {
         installmentCents: cargado.credito.installmentCents,
         dueDayLabel: cargado.credito.dueDayLabel,
       },
+      /** Lo que de verdad entrego, seguro y mora incluidos: el numero que el cliente reconoce. */
+      entregadoCents: r.entregadoCents,
+      seguroPagadoCents: r.seguroPagadoCents,
       llevaPagadoCents: r.pagadoCents,
       cuotasPagadas: r.cuotas.filter((c) => c.faltanteCents === 0 && (c.expectedCents ?? 0) > 0).length,
       leFaltaPagarCents: r.faltaTotalCents,
