@@ -134,6 +134,13 @@
       "when": 1795900000000,
       "tag": "0018_financiamiento",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796940000000,
+      "tag": "0019_seguro_dentro_de_la_cuota",
+      "breakpoints": true
     }
   ]
 }

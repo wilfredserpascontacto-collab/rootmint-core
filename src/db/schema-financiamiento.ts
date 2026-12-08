@@ -22,7 +22,7 @@
  *   falta en total», y entonces lo dice, en vez de inventar un numero.
  */
 
-import { pgTable, pgEnum, uuid, text, integer, boolean, date, timestamp, index } from "drizzle-orm/pg-core";
+import { pgTable, pgEnum, uuid, text, integer, date, timestamp, index } from "drizzle-orm/pg-core";
 import { users, customers } from "./schema.js";
 
 /** Cada cuanto toca pagar. Hay clientes con cuota trimestral: asumir mensual los deja fuera. */
@@ -66,17 +66,20 @@ export const financings = pgTable(
     /** La cuota pactada. Precarga cada fila de la libreta, pero cada fila puede llevar otra. */
     installmentCents: integer("installment_cents"),
 
-    /** Cuanto de seguro se cobra en CADA cuota. Vacio = este credito no lleva seguro. */
-    insuranceCents: integer("insurance_cents"),
-
     /**
-     * Si el seguro ya viene DENTRO de la cuota pactada o se cobra ademas.
+     * Cuanto de la cuota es seguro. SOLO PARA SABER: no se cobra aparte.
      *
-     * Parece un detalle y no lo es: con el seguro adentro, la cuota de $746.91
-     * son $606.91 de financiamiento mas $140.00 de seguro. Confundirlo
-     * desfasa cualquier cuenta de capital sin avisarle a nadie.
+     * La cuota se registra como va en el contrato, con el seguro ya adentro, y
+     * `installmentCents` es ese numero completo. Esto de aca solo contesta la
+     * pregunta «de esos $746.91, cuanto es seguro»: $140.00, y los otros
+     * $606.91 son financiamiento. Vacio = no se desglosa, o no lleva seguro.
+     *
+     * Antes habia una bandera `insuranceInsideInstallment` para elegir entre
+     * cobrarlo adentro o aparte. Se quito a proposito (ver migracion 0019): dos
+     * formas de cobrar lo mismo es una que algun dia alguien elige mal, y el
+     * cliente no quiere explicaciones de seguros — quiere saber cuanto debe.
      */
-    insuranceInsideInstallment: boolean("insurance_inside_installment").notNull().default(false),
+    insuranceCents: integer("insurance_cents"),
 
     /**
      * Lo que se cobra por una cuota pagada tarde. En este negocio es un monto
@@ -172,10 +175,14 @@ export const installments = pgTable(
      */
     dueDate: date("due_date", { mode: "string" }),
 
-    /** Lo que se esperaba por esta cuota. Precargado del credito, editable fila por fila. */
+    /**
+     * Lo que se cobra por esta cuota, COMPLETO y con el seguro ya adentro.
+     * Precargado del credito, editable fila por fila. Es el unico numero que
+     * se le exige al cliente por esta fila.
+     */
     expectedCents: integer("expected_cents"),
 
-    /** El seguro de ESTA cuota, si lleva. */
+    /** Cuanto de `expectedCents` es seguro. Solo para saber: no se suma, ya esta adentro. */
     insuranceCents: integer("insurance_cents"),
 
     /**

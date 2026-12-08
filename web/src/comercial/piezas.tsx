@@ -19,7 +19,8 @@ export function State({error,children}:{error:string;children?:ReactNode}) {retu
 export function Empty({title,children}:{title:string;children:ReactNode}) {return <div className="c-empty"><span>◇</span><h3>{title}</h3><p>{children}</p></div>}
 export function Badge({status}:{status:string}) {return <span className={"c-badge "+status}>{statuses[status]??(status==="prospect"?"Prospecto":"Cliente")}</span>}
 export function Header({title,subtitle,action,eyebrow="GESTIÓN COMERCIAL"}:{title:string;subtitle:string;action?:ReactNode;eyebrow?:string}) {return <header className="c-heading"><div><div className="c-eyebrow">{eyebrow}</div><h1>{title}</h1><p>{subtitle}</p></div>{action}</header>}
-export function Field({label,children,wide=false}:{label:string;children:ReactNode;wide?:boolean}) {return <label className={wide?"c-field wide":"c-field"}><span>{label}</span>{children}</label>}
+/** `ayuda` es la línea chica debajo del campo: para lo que la etiqueta no alcanza a decir. */
+export function Field({label,children,wide=false,ayuda}:{label:string;children:ReactNode;wide?:boolean;ayuda?:string}) {return <label className={wide?"c-field wide":"c-field"}><span>{label}</span>{children}{ayuda&&<small>{ayuda}</small>}</label>}
 export function Modal({title,close,children}:{title:string;close:()=>void;children:ReactNode}) {
  useEffect(()=>{const handler=(e:KeyboardEvent)=>{if(e.key==="Escape")close()};document.addEventListener("keydown",handler);return()=>document.removeEventListener("keydown",handler)},[close]);
  return <div className="c-overlay"><section className="c-modal" role="dialog" aria-modal="true" aria-label={title}><div className="c-modal-head"><h2>{title}</h2><button type="button" onClick={close} aria-label="Cerrar">×</button></div>{children}</section></div>;
