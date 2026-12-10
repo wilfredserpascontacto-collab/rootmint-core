@@ -391,6 +391,13 @@ function AnotarPago({
       const total = cents(monto);
       if (total <= 0) throw new Error("Escribí cuánto entregó el cliente.");
       if (filas.length === 0) throw new Error("Decí a qué se aplica el pago.");
+      const huerfana = filas.find((a) => (a.concept === "cuota" || a.concept === "mora") && !a.installmentId);
+      if (huerfana) {
+        throw new Error(
+          "Hay " + money(huerfana.amountCents) + " puestos en «" + CONCEPTO[huerfana.concept] +
+          "» sin decir a qué cuota. Elegí la cuota, o dejalo a favor del cliente si todavía no se sabe.",
+        );
+      }
       if (repartido !== total) {
         throw new Error(
           sinAsignar > 0
@@ -522,7 +529,15 @@ function AnotarPago({
                     value={f.installmentId ?? ""}
                     onChange={(e) => cambiar(i, { installmentId: e.target.value || null })}
                   >
-                    <option value="">Sin cuota</option>
+                    {/*
+                      «Sin cuota» solo tiene sentido para capital y favor. Una
+                      cuota o una mora sin decir cuál es plata que no le baja
+                      la deuda a nadie: pasó, y esos $316 no estaban en ningún
+                      lado.
+                    */}
+                    <option value="">
+                      {f.concept === "cuota" || f.concept === "mora" ? "— elegí la cuota —" : "Sin cuota"}
+                    </option>
                     {credito.cuotas.map((c) => (
                       <option key={c.id} value={c.id}>{etiquetaCuota(c.id)}</option>
                     ))}

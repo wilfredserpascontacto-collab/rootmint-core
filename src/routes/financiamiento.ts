@@ -100,7 +100,22 @@ const aplicacionSchema = z.object({
   concept: z.enum(["cuota", "mora", "capital", "favor"]),
   amountCents: centavosConSigno,
   installmentId: z.string().uuid().nullish(),
-});
+}).refine(
+  /**
+   * «Cuota» y «mora» hablan de UNA cuota: sin decir cual, no significan nada.
+   *
+   * Esto no es teoria. En la libreta de Balmore habia un pago de $316 del 24
+   * de enero de 2024 guardado como «cuota» con la cuota en blanco, y esos
+   * $316 eran invisibles: no bajaban ninguna fila, porque el sistema no sabia
+   * cual, y tampoco figuraban a favor del cliente. Plata pagada que no estaba
+   * en ningun lado.
+   *
+   * Capital y favor si viven sin cuota: uno abona al credito entero y el otro
+   * se queda en la bolsa del cliente.
+   */
+  (a) => (a.concept !== "cuota" && a.concept !== "mora") || !!a.installmentId,
+  { message: "Decí a qué cuota va. Un pago aplicado «a la cuota» sin decir cuál no le baja la deuda a nadie: si todavía no sabés a cuál, dejalo a favor del cliente." },
+);
 
 const reciboSchema = z.object({
   paidOn: dia,
