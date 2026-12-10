@@ -5,7 +5,7 @@ import { useData, ErrorBox, Empty, Field, Header } from "./piezas";
 import {
   CONCEPTO, CONCEPTOS_QUE_SE_ELIGEN, ESTADO_CREDITO, ESTADO_CUOTA, METODO_PAGO,
   desgloseDeCuota, estadoVisible, faltaDeCuota, planDePago, repartoSugerido,
-  type Aplicacion, type Concepto, type Credito, type CreditoEnLista, type Cuota, type EstadoDeCuenta,
+  type Aplicacion, type Concepto, type Credito, type CreditoEnLista, type Cuota, type EstadoDeCuenta, type Pago,
 } from "./financiamiento-api";
 
 /**
@@ -300,7 +300,15 @@ export function FinanciamientoNuevo() {
  * lo que entro; lo que sobra queda a favor del cliente, que es dinero suyo y
  * algun dia hay que devolverselo o aplicarselo.
  */
-function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () => void }) {
+function AnotarPago({
+  credito, alGuardar, corrigiendo, dejarDeCorregir,
+}: {
+  credito: Credito;
+  alGuardar: () => void;
+  /** Cuando viene un pago, el formulario lo corrige en vez de anotar uno nuevo. */
+  corrigiendo?: Pago | null;
+  dejarDeCorregir?: () => void;
+}) {
   const [monto, setMonto] = useState("");
   const [cuando, setCuando] = useState(hoySV());
   const [metodo, setMetodo] = useState("transferencia");
@@ -310,6 +318,19 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
   const [reparto, setReparto] = useState<Aplicacion[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [falla, setFalla] = useState("");
+
+  /** Al entrar a corregir, el formulario se carga con lo que se anotó aquel día. */
+  useEffect(() => {
+    if (!corrigiendo) return;
+    setMonto((corrigiendo.amountCents / 100).toFixed(2));
+    setCuando(corrigiendo.paidOn);
+    setMetodo(corrigiendo.method ?? "transferencia");
+    setReferencia(corrigiendo.reference ?? "");
+    setNota(corrigiendo.notes ?? "");
+    setMora("");
+    setReparto(corrigiendo.aplicaciones);
+    setFalla("");
+  }, [corrigiendo]);
 
   const montoCents = centsOrNull(monto);
   const moraCents = centsOrNull(mora) ?? 0;
@@ -395,7 +416,7 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
         }
       }
 
-      await api("/financiamientos/" + credito.id + "/recibos", "POST", {
+      const cuerpo = {
         paidOn: cuando,
         amountCents: total,
         method: metodo,
@@ -406,8 +427,11 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
           amountCents: a.amountCents,
           installmentId: a.installmentId ?? null,
         })),
-      });
+      };
+      if (corrigiendo) await api("/recibos/" + corrigiendo.id, "PATCH", cuerpo);
+      else await api("/financiamientos/" + credito.id + "/recibos", "POST", cuerpo);
       setMonto(""); setMora(""); setReferencia(""); setNota(""); setReparto(null); setCuando(hoySV());
+      dejarDeCorregir?.();
       alGuardar();
     } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
   }
@@ -421,7 +445,7 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
   return (
     <section className="c-card c-pad c-cobros" aria-label="Anotar un pago">
       <div className="c-section-head">
-        <h2>Anotar un pago</h2>
+        <h2>{corrigiendo ? "Corregir el pago" : "Anotar un pago"}</h2>
         {credito.favorCents > 0 && <span>{money(credito.favorCents)} a favor del cliente</span>}
       </div>
 
@@ -548,7 +572,14 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
         )}
 
         <div className="c-fila-botones">
-          <button className="c-primary" disabled={busy || !monto.trim()}>{busy ? "Guardando…" : "Anotar el pago"}</button>
+          <button className="c-primary" disabled={busy || !monto.trim()}>
+            {busy ? "Guardando…" : corrigiendo ? "Guardar la corrección" : "Anotar el pago"}
+          </button>
+          {corrigiendo && (
+            <button type="button" className="c-link" onClick={() => { dejarDeCorregir?.(); setMonto(""); setMora(""); setReferencia(""); setNota(""); setReparto(null); setCuando(hoySV()); setFalla(""); }}>
+              Cancelar
+            </button>
+          )}
           {credito.debeHoyCents > 0 && (
             <button type="button" disabled={busy} onClick={() => { setMonto(aTexto(credito.debeHoyCents)); setReparto(null); }}>
               Pagó todo lo que debe hoy ({money(credito.debeHoyCents)})
@@ -913,11 +944,103 @@ function CorregirCredito({ credito, cerrar, alGuardar }: { credito: Credito; cer
 }
 
 /** La ficha completa de un crédito: lo que debe, la libreta y el formulario de pago. */
+/**
+ * Los pagos anotados, con un botón para corregir el que salió mal.
+ *
+ * Antes no existía esta lista: se anotaba un pago y desaparecía dentro de los
+ * totales. No había dónde volver a verlo y, por lo tanto, tampoco dónde
+ * arreglarlo si el monto se había tecleado mal.
+ *
+ * Corregir cambia el número, sin más. Esto es una libreta de pagos, no un
+ * emisor de comprobantes: si te equivocaste, lo arreglás, igual que en la hoja
+ * de Excel de donde salen estos datos.
+ */
+function LosPagos({
+  pagos, credito, corrigiendo, alCorregir,
+}: {
+  pagos: Pago[] | undefined;
+  credito: Credito;
+  corrigiendo: Pago | null;
+  alCorregir: (p: Pago) => void;
+}) {
+  const aQue = (p: Pago) => {
+    const partes: string[] = [];
+    const cuotas = p.aplicaciones
+      .filter((a) => a.concept === "cuota" && a.installmentId)
+      .map((a) => credito.cuotas.find((c) => c.id === a.installmentId)?.number)
+      .filter((n): n is number => n !== undefined)
+      .sort((a, b) => a - b);
+    if (cuotas.length === 1) partes.push("cuota " + cuotas[0]);
+    else if (cuotas.length > 1) partes.push("cuotas " + cuotas.join(", "));
+    const mora = p.aplicaciones.filter((a) => a.concept === "mora").reduce((t, a) => t + a.amountCents, 0);
+    if (mora > 0) partes.push(money(mora) + " de mora");
+    const capital = p.aplicaciones.filter((a) => a.concept === "capital").reduce((t, a) => t + a.amountCents, 0);
+    if (capital > 0) partes.push(money(capital) + " a capital");
+    const favor = p.aplicaciones.filter((a) => a.concept === "favor").reduce((t, a) => t + a.amountCents, 0);
+    if (favor > 0) partes.push(money(favor) + " a favor");
+    return partes.length ? partes.join(" · ") : "—";
+  };
+
+  return (
+    <section className="c-card c-pad" aria-label="Los pagos">
+      <div className="c-section-head">
+        <h2>Los pagos</h2>
+        <span>{pagos === undefined ? "" : pagos.length === 1 ? "1 pago" : pagos.length + " pagos"}</span>
+      </div>
+
+      {pagos === undefined ? (
+        <p>Cargando los pagos…</p>
+      ) : pagos.length === 0 ? (
+        <Empty title="Todavía no hay pagos">
+          Cuando anotés el primero aparece acá, y desde este mismo renglón lo podés corregir si el
+          monto salió mal.
+        </Empty>
+      ) : (
+        <div className="c-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Cuándo</th>
+                <th className="c-num">Cuánto</th>
+                <th>Cómo pagó</th>
+                <th>A qué se aplicó</th>
+                <th>Nota</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {pagos.map((p) => (
+                <tr key={p.id} style={corrigiendo?.id === p.id ? { background: "#fbf4ef" } : undefined}>
+                  <td className="c-nw">{dia(p.paidOn)}</td>
+                  <td className="c-num"><strong>{money(p.amountCents)}</strong></td>
+                  <td className="c-nw">{p.method ? METODO_PAGO[p.method] : "—"}{p.reference && <small>{p.reference}</small>}</td>
+                  <td>{aQue(p)}</td>
+                  <td>{p.notes || <small>—</small>}</td>
+                  <td className="c-nw">
+                    <button type="button" className="c-link" onClick={() => alCorregir(p)}>
+                      {corrigiendo?.id === p.id ? "Corrigiendo…" : "Corregir"}
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function FichaFinanciamiento() {
   const { id } = useParams();
   const d = useData<Credito>("/financiamientos/" + id);
+  const pagos = useData<Pago[]>("/financiamientos/" + id + "/pagos");
   const [corrigiendo, setCorrigiendo] = useState(false);
+  const [pagoACorregir, setPagoACorregir] = useState<Pago | null>(null);
   const c = d.data;
+
+  /** Cualquier cambio toca las dos listas: el crédito y sus pagos. */
+  const recargarTodo = () => { d.reload(); pagos.reload(); };
 
   return (
     <>
@@ -1035,9 +1158,21 @@ export function FichaFinanciamiento() {
 
           {corrigiendo && <CorregirCredito credito={c} cerrar={() => setCorrigiendo(false)} alGuardar={d.reload} />}
 
-          <AnotarPago credito={c} alGuardar={d.reload} />
+          <AnotarPago
+            credito={c}
+            alGuardar={recargarTodo}
+            corrigiendo={pagoACorregir}
+            dejarDeCorregir={() => setPagoACorregir(null)}
+          />
+
+          <LosPagos
+            pagos={pagos.data}
+            credito={c}
+            corrigiendo={pagoACorregir}
+            alCorregir={(p) => { setPagoACorregir(p); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+          />
           <div style={{ height: 24 }} />
-          <Libreta credito={c} recargar={d.reload} />
+          <Libreta credito={c} recargar={recargarTodo} />
         </>
       )}
     </>

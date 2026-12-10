@@ -350,3 +350,20 @@ export function planDePago(credito: Credito): { diaTexto: string; ultima: string
     credito.periodicity === "trimestral" ? `el ${ancla}, cada tres meses` : `${ancla} de cada mes`;
   return { diaTexto, ultima };
 }
+
+/**
+ * Un pago anotado, con el reparto que se le dio.
+ *
+ * Se llama pago y no recibo a propósito: esto es una libreta, no un emisor de
+ * comprobantes. Lo que se guarda es «entró esta plata este día», y si el monto
+ * salió mal se corrige.
+ */
+export type Pago = {
+  id: string;
+  paidOn: string;
+  amountCents: number;
+  method: MetodoPago | null;
+  reference: string | null;
+  notes: string | null;
+  aplicaciones: Aplicacion[];
+};

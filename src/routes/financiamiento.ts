@@ -670,6 +670,165 @@ export async function financiamientoRoutes(app: FastifyInstance) {
     return reply.code(201).send({ recibo: guardado, resumen: despues?.resumen });
   });
 
+  /**
+   * Los pagos anotados de un credito, del mas nuevo al mas viejo.
+   *
+   * Existe porque sin esto los pagos desaparecian dentro de los totales: se
+   * anotaba uno y no habia donde volver a verlo, y por lo tanto tampoco donde
+   * corregirlo si el monto habia salido mal.
+   */
+  app.get("/financiamientos/:id/pagos", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const [credito] = await db
+      .select({ id: financings.id })
+      .from(financings)
+      .where(and(eq(financings.id, id), isNull(financings.deletedAt)))
+      .limit(1);
+    if (!credito) return reply.code(404).send({ error: "Ese crédito no existe." });
+
+    const recibos = await db
+      .select()
+      .from(financingReceipts)
+      .innerJoin(
+        financingApplications,
+        eq(financingApplications.receiptId, financingReceipts.id),
+      )
+      .where(
+        and(
+          eq(financingApplications.financingId, id),
+          isNull(financingReceipts.deletedAt),
+          isNull(financingReceipts.annulledAt),
+        ),
+      )
+      .orderBy(desc(financingReceipts.paidOn));
+
+    // El join trae una fila por aplicacion: se agrupan por pago.
+    const porPago = new Map<string, { pago: typeof recibos[number]["financing_receipts"]; aplicaciones: typeof recibos[number]["financing_applications"][] }>();
+    for (const f of recibos) {
+      const r = f.financing_receipts;
+      const a = f.financing_applications;
+      const acc = porPago.get(r.id) ?? { pago: r, aplicaciones: [] };
+      acc.aplicaciones.push(a);
+      porPago.set(r.id, acc);
+    }
+
+    return [...porPago.values()].map(({ pago, aplicaciones }) => ({
+      id: pago.id,
+      paidOn: pago.paidOn,
+      amountCents: pago.amountCents,
+      method: pago.method,
+      reference: pago.reference,
+      notes: pago.notes,
+      aplicaciones: aplicaciones.map((a) => ({
+        concept: a.concept,
+        amountCents: a.amountCents,
+        installmentId: a.installmentId,
+      })),
+    }));
+  });
+
+  /**
+   * Corregir un pago ya anotado.
+   *
+   * Esto es una libreta de pagos, no un emisor de recibos: si el monto salio
+   * mal se cambia, igual que se corrige una celda en la hoja de Excel de donde
+   * vienen estos datos. No hace falta anular nada ni escribir un motivo.
+   *
+   * Lo unico que no se afloja es la regla de siempre: el reparto tiene que
+   * sumar exactamente lo que el cliente entrego. Si al corregir el monto el
+   * reparto viejo ya no cuadra, se manda uno nuevo.
+   *
+   * El cambio queda en la bitacora con el valor anterior, sin pedirle nada a
+   * quien corrige.
+   */
+  app.patch("/recibos/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = reciboSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const [antes] = await db
+      .select()
+      .from(financingReceipts)
+      .where(
+        and(
+          eq(financingReceipts.id, id),
+          isNull(financingReceipts.deletedAt),
+          isNull(financingReceipts.annulledAt),
+        ),
+      )
+      .limit(1);
+    if (!antes) return reply.code(404).send({ error: "Ese pago no existe o fue anulado." });
+
+    const [cual] = await db
+      .select({ financingId: financingApplications.financingId })
+      .from(financingApplications)
+      .where(eq(financingApplications.receiptId, id))
+      .limit(1);
+    if (!cual?.financingId) {
+      return reply.code(404).send({ error: "Ese pago no está aplicado a ningún crédito." });
+    }
+    const financingId = cual.financingId;
+
+    const hoy = hoyEnElSalvador();
+    const cargado = await cargarCredito(financingId, hoy);
+    if (!cargado) return reply.code(404).send({ error: "Ese crédito no existe." });
+
+    const { aplicaciones, ...recibo } = datos.data;
+    const repartido = aplicaciones.reduce((t, a) => t + a.amountCents, 0);
+    if (repartido !== recibo.amountCents) {
+      const falta = recibo.amountCents - repartido;
+      return reply.code(400).send({
+        error:
+          falta > 0
+            ? `Quedan ${(falta / 100).toFixed(2)} sin asignar. Mandalos a una cuota, a la mora, a capital o dejalos a favor del cliente.`
+            : `Se repartieron ${(-falta / 100).toFixed(2)} de más de lo que el cliente entregó.`,
+      });
+    }
+
+    const propias = new Set(cargado.resumen.cuotas.map((c) => c.id));
+    const ajena = aplicaciones
+      .map((a) => a.installmentId)
+      .filter((x): x is string => !!x)
+      .find((x) => !propias.has(x));
+    if (ajena) return reply.code(400).send({ error: "Una de las cuotas no es de este crédito." });
+
+    const userId = getUserId(req);
+    const guardado = await db.transaction(async (tx) => {
+      const [fila] = await tx
+        .update(financingReceipts)
+        .set(recibo)
+        .where(eq(financingReceipts.id, id))
+        .returning();
+
+      // El reparto viejo se reemplaza entero: corregir el monto casi siempre
+      // cambia a donde va cada parte, y dejar mitad y mitad seria peor.
+      await tx.delete(financingApplications).where(eq(financingApplications.receiptId, id));
+      await tx.insert(financingApplications).values(
+        aplicaciones.map((a) => ({
+          receiptId: id,
+          financingId,
+          installmentId: a.installmentId ?? null,
+          concept: a.concept,
+          amountCents: a.amountCents,
+          createdBy: userId,
+        })),
+      );
+
+      await logActivity(tx, {
+        userId,
+        entity: "financing_receipt",
+        entityId: id,
+        action: "update",
+        oldValues: antes,
+        newValues: { recibo: fila, aplicaciones },
+      });
+      return fila!;
+    });
+
+    const despues = await cargarCredito(financingId, hoy);
+    return { recibo: guardado, resumen: despues?.resumen };
+  });
+
   /** Un recibo equivocado no se borra: se anula con su motivo y deja de contar. */
   app.post("/recibos/:id/anular", async (req, reply) => {
     const { id } = req.params as { id: string };
