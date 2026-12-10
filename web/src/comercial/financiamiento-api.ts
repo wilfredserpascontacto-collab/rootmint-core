@@ -7,7 +7,7 @@
  * «Cents» y no es un campo del contrato lo suma el servidor cada vez.
  */
 
-export type EstadoCredito = "al-dia" | "mora" | "con-acuerdo";
+export type EstadoCredito = "al-dia" | "mora" | "con-acuerdo" | "sin-fechas";
 export type EstadoCuota = "pendiente" | "pagada" | "diferida" | "condonada";
 export type MetodoPago = "transferencia" | "deposito" | "efectivo" | "cheque" | "otro";
 /**
@@ -50,6 +50,14 @@ export const ESTADO_CREDITO: Record<EstadoCredito, { texto: string; clase: strin
   "al-dia": { texto: "Al día", clase: "si" },
   "con-acuerdo": { texto: "Al día con acuerdo", clase: "pronto" },
   mora: { texto: "En mora", clase: "no" },
+  /**
+   * No es un estado de cobranza: es el sistema admitiendo que no sabe.
+   *
+   * Con las cuotas sin fecha no hay nada vencido, y antes eso se mostraba como
+   * «Al día» —que suena a que el cliente está bien cuando en realidad nadie
+   * puede saberlo—. Se dice lo que pasa y se pide el dato que falta.
+   */
+  "sin-fechas": { texto: "Falta ponerle fechas", clase: "pronto" },
 };
 
 /** Una fila de la lista. No trae la libreta: serian 500 creditos por 72 cuotas. */
@@ -60,6 +68,8 @@ export type CreditoEnLista = {
   installmentCents: number | null;
   customer: { id: string; name: string };
   estado: EstadoCredito;
+  /** Cuotas que deben plata y no tienen fecha: no vencen nunca y no se pueden avisar. */
+  cuotasSinFecha: number;
   facturadoCents: number;
   pagadoCents: number;
   vencidoCents: number;
@@ -113,6 +123,8 @@ export type Credito = {
   status: "vigente" | "liquidado" | "anulado";
   notes: string | null;
   estado: EstadoCredito;
+  /** Cuotas que deben plata y no tienen fecha: no vencen nunca y no se pueden avisar. */
+  cuotasSinFecha: number;
   facturadoCents: number;
   pagadoCents: number;
   vencidoCents: number;
@@ -141,7 +153,9 @@ export type EstadoDeCuenta = {
     description: string | null;
     installmentCents: number | null;
     insuranceCents: number | null;
-    dueDayLabel: string | null;
+    /** El día del mes que manda el contrato, leído del calendario. */
+    diaDePago: number | null;
+    periodicity: "mensual" | "trimestral";
   };
   /** Lo que de verdad entregó, mora incluida: el número que el cliente reconoce. */
   entregadoCents: number;
@@ -157,6 +171,8 @@ export type EstadoDeCuenta = {
   moraPendienteCents: number;
   favorCents: number;
   estado: EstadoCredito;
+  /** Cuotas que deben plata y no tienen fecha: no vencen nunca y no se pueden avisar. */
+  cuotasSinFecha: number;
   cuotas: { number: number; dueDate: string | null; expectedCents: number | null; pagadoCents: number; status: EstadoCuota }[];
 };
 
@@ -218,16 +234,54 @@ export function estadoVisible(
  * Las cuotas diferidas por acuerdo y las condonadas se saltan: si alguien ya
  * dijo «esa me la esperas», el sistema no va a cobrarla por su cuenta.
  */
-export function repartoSugerido(credito: Credito, montoCents: number): Aplicacion[] {
+export function repartoSugerido(
+  credito: Credito,
+  montoCents: number,
+  /**
+   * De lo que entregó, cuánto es mora que NO estaba anotada en la cuota.
+   *
+   * Pasa todo el tiempo en el mostrador: el cliente llega tarde, paga la cuota
+   * y los $50 del recargo en un solo billete, y quien cobra no va a entrar
+   * antes a la cuota a escribirle la mora. Se declara aquí y el sistema la
+   * separa de la cuota, que es lo que importa: la mora no abona la deuda.
+   */
+  moraDeclaradaCents = 0,
+): Aplicacion[] {
   let resto = montoCents;
   const filas: Aplicacion[] = [];
   const cobrables = [...credito.cuotas]
     .filter((c) => c.status !== "diferida" && c.status !== "condonada")
     .sort((a, b) => a.number - b.number);
 
+  /**
+   * La mora declarada se cobra primero, contra la cuota más vieja que todavía
+   * deba algo: el recargo es por llegar tarde a ESA, no al crédito entero.
+   *
+   * Se anota aquí cuánta mora quedó ya asignada a esa cuota, porque más abajo
+   * el reparto vuelve a mirarla. Sin esto, una cuota que ya traía los $50
+   * anotados y a la que además se le declaran $50 se llevaría $100: la mora
+   * contada dos veces, y un cliente discutiendo un recargo que no existe.
+   */
+  const moraYaPuesta = new Map<string, number>();
+  if (moraDeclaradaCents > 0) {
+    const destino = cobrables.find((c) => faltaDeCuota(c).total > 0) ?? cobrables[0];
+    const usar = Math.min(resto, moraDeclaradaCents);
+    if (destino && usar > 0) {
+      filas.push({ concept: "mora", amountCents: usar, installmentId: destino.id });
+      moraYaPuesta.set(destino.id, usar);
+      resto -= usar;
+    }
+  }
+
   for (const c of cobrables) {
     if (resto <= 0) break;
-    const falta = faltaDeCuota(c);
+    const bruto = faltaDeCuota(c);
+    const yaPuesta = moraYaPuesta.get(c.id) ?? 0;
+    const falta = {
+      mora: Math.max(0, bruto.mora - yaPuesta),
+      cuota: bruto.cuota,
+      total: Math.max(0, bruto.total - yaPuesta),
+    };
     if (falta.total <= 0) continue;
 
     // Una cuota que ya vencio, o que ya tiene algo abonado, admite un pago
@@ -251,4 +305,27 @@ export function repartoSugerido(credito: Credito, montoCents: number): Aplicacio
   }
   if (resto > 0) filas.push({ concept: "favor", amountCents: resto, installmentId: null });
   return filas;
+}
+
+/**
+ * El día de pago y el vencimiento final, leídos del calendario.
+ *
+ * Los dos salen de las cuotas, no de un campo que alguien teclea. Un dato que
+ * se escribe dos veces termina diciendo dos cosas distintas, y la que gana es
+ * siempre la equivocada.
+ *
+ * El día se toma del MAYOR día del mes entre las cuotas fechadas, no de la
+ * primera. Un crédito que se paga el 30 tiene su cuota de febrero el 28,
+ * porque el mes no llega; leer esa fila diría «paga 28», que no es lo que
+ * dice el contrato. El recorte de fin de mes solo puede bajar el día, nunca
+ * subirlo, así que el mayor es siempre el verdadero.
+ */
+export function planDePago(credito: Credito): { diaTexto: string; ultima: string | null } | null {
+  const fechadas = credito.cuotas.map((c) => c.dueDate).filter((f): f is string => !!f);
+  if (!fechadas.length) return null;
+  const ancla = Math.max(...fechadas.map((f) => Number(f.slice(8, 10))));
+  const ultima = fechadas.reduce((a, b) => (b > a ? b : a));
+  const diaTexto =
+    credito.periodicity === "trimestral" ? `el ${ancla}, cada tres meses` : `${ancla} de cada mes`;
+  return { diaTexto, ultima };
 }

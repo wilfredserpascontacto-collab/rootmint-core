@@ -4,7 +4,7 @@ import { api, money, cents, centsOrNull, dia, hoySV, type Customer } from "./api
 import { useData, ErrorBox, Empty, Field, Header } from "./piezas";
 import {
   CONCEPTO, CONCEPTOS_QUE_SE_ELIGEN, ESTADO_CREDITO, ESTADO_CUOTA, METODO_PAGO,
-  desgloseDeCuota, estadoVisible, faltaDeCuota, repartoSugerido,
+  desgloseDeCuota, estadoVisible, faltaDeCuota, planDePago, repartoSugerido,
   type Aplicacion, type Concepto, type Credito, type CreditoEnLista, type Cuota, type EstadoDeCuenta,
 } from "./financiamiento-api";
 
@@ -100,6 +100,7 @@ export function Financiamientos() {
           <option value="mora">En mora</option>
           <option value="con-acuerdo">Al día con acuerdo</option>
           <option value="al-dia">Al día</option>
+          <option value="sin-fechas">Falta ponerle fechas</option>
         </select>
         <label className="c-check" style={{ margin: 0 }}>
           <input type="checkbox" checked={cerrados} onChange={(e) => setCerrados(e.target.checked)} />
@@ -197,7 +198,6 @@ export function FinanciamientoNuevo() {
         installmentCents: plata("installmentCents"),
         insuranceCents: plata("insuranceCents"),
         lateFeeCents: plata("lateFeeCents"),
-        dueDayLabel: t("dueDayLabel") || null,
         periodicity: t("periodicity") || "mensual",
         creditorName: t("creditorName") || null,
         notes: t("notes") || null,
@@ -255,9 +255,6 @@ export function FinanciamientoNuevo() {
               <option value="trimestral">Cada tres meses</option>
             </select>
           </Field>
-          <Field label="Qué día paga">
-            <input name="dueDayLabel" maxLength={120} placeholder="Ej. 29 de cada mes" />
-          </Field>
           <Field label="Notas" wide>
             <textarea name="notes" rows={3} maxLength={4000} placeholder="Penalización por pago anticipado, reserva de dominio, notario, lo que haga falta recordar" />
           </Field>
@@ -291,14 +288,18 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
   const [metodo, setMetodo] = useState("transferencia");
   const [referencia, setReferencia] = useState("");
   const [nota, setNota] = useState("");
+  const [mora, setMora] = useState("");
   const [reparto, setReparto] = useState<Aplicacion[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [falla, setFalla] = useState("");
 
   const montoCents = centsOrNull(monto);
+  const moraCents = centsOrNull(mora) ?? 0;
+  /** Sin calendario no hay a qué aplicar el pago: cae entero a saldo a favor. */
+  const sinCalendario = credito.cuotas.length === 0;
   // Mientras nadie toque el reparto, lo propone el sistema. En cuanto alguien
   // lo corrige, manda la persona y el sistema deja de reescribirlo.
-  const filas = reparto ?? (montoCents && montoCents > 0 ? repartoSugerido(credito, montoCents) : []);
+  const filas = reparto ?? (montoCents && montoCents > 0 ? repartoSugerido(credito, montoCents, moraCents) : []);
   const repartido = filas.reduce((t, a) => t + a.amountCents, 0);
   const sinAsignar = (montoCents ?? 0) - repartido;
 
@@ -310,6 +311,38 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
   /** Sacar del saldo a favor es una aplicación negativa: se vacía la bolsa. */
   const usarFavor = () =>
     setReparto([...filas, { concept: "favor", amountCents: -credito.favorCents, installmentId: null }]);
+
+  /**
+   * Aplicar a las cuotas el saldo a favor que ya está guardado.
+   *
+   * Es un recibo de cero: no entra plata nueva, solo se mueve la que ya era
+   * del cliente desde la bolsa de «a favor» hacia sus cuotas. Hacía falta
+   * porque el dinero que caía a favor —por ejemplo, un pago anotado antes de
+   * que existiera el calendario— no volvía nunca solo, y el crédito se quedaba
+   * diciendo que no había abonado nada.
+   */
+  async function aplicarFavor() {
+    if (busy || credito.favorCents <= 0) return;
+    const destino = repartoSugerido(credito, credito.favorCents).filter((a) => a.concept !== "favor");
+    const aplicado = destino.reduce((t, a) => t + a.amountCents, 0);
+    if (aplicado <= 0) {
+      setFalla("No hay ninguna cuota a la que aplicarlo. Generá el calendario primero.");
+      return;
+    }
+    if (!confirm(`¿Aplicar ${money(aplicado)} del saldo a favor a las cuotas?`)) return;
+    setBusy(true); setFalla("");
+    try {
+      await api("/financiamientos/" + credito.id + "/recibos", "POST", {
+        paidOn: hoySV(),
+        amountCents: 0,
+        method: "otro",
+        notes: "Se aplicó a las cuotas el saldo que el cliente tenía a favor.",
+        aplicaciones: [{ concept: "favor", amountCents: -aplicado, installmentId: null }, ...destino],
+      });
+      setReparto(null);
+      alGuardar();
+    } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
+  }
 
   async function guardar(e: FormEvent) {
     e.preventDefault();
@@ -326,6 +359,24 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
             : "Se repartieron " + money(-sinAsignar) + " de más de lo que el cliente entregó.",
         );
       }
+      /**
+       * Si se declaró mora que la cuota no tenía anotada, se le anota ahora.
+       *
+       * Sin esto quedaría cobrada una mora que el sistema nunca generó, y el
+       * estado de cuenta diría «mora pendiente: $0.00» junto a un recargo de
+       * $50 cobrado. Dos números verdaderos que juntos no se explican.
+       */
+      for (const f of filas) {
+        if (f.concept !== "mora" || !f.installmentId) continue;
+        const c = credito.cuotas.find((x) => x.id === f.installmentId);
+        if (!c) continue;
+        const yaGenerada = c.lateFeeCents ?? 0;
+        const cobrada = c.moraPagadaCents + f.amountCents;
+        if (cobrada > yaGenerada) {
+          await api("/cuotas/" + c.id, "PATCH", { lateFeeCents: cobrada });
+        }
+      }
+
       await api("/financiamientos/" + credito.id + "/recibos", "POST", {
         paidOn: cuando,
         amountCents: total,
@@ -338,7 +389,7 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
           installmentId: a.installmentId ?? null,
         })),
       });
-      setMonto(""); setReferencia(""); setNota(""); setReparto(null); setCuando(hoySV());
+      setMonto(""); setMora(""); setReferencia(""); setNota(""); setReparto(null); setCuando(hoySV());
       alGuardar();
     } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
   }
@@ -356,6 +407,24 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
         {credito.favorCents > 0 && <span>{money(credito.favorCents)} a favor del cliente</span>}
       </div>
 
+      {sinCalendario && (
+        <div className="c-aviso">
+          Este crédito todavía no tiene calendario, así que el pago no se le puede aplicar a ninguna
+          cuota: va a quedar entero como saldo a favor del cliente. Armá el calendario primero —abajo,
+          en «Las cuotas»— y después anotá el pago.
+        </div>
+      )}
+
+      {credito.favorCents > 0 && credito.cuotas.length > 0 && (
+        <div className="c-aviso">
+          El cliente tiene {money(credito.favorCents)} a favor sin aplicar. Es dinero suyo que no está
+          bajando la deuda.
+          <button type="button" className="c-link" disabled={busy} onClick={aplicarFavor} style={{ marginLeft: 10 }}>
+            Aplicarlo a las cuotas
+          </button>
+        </div>
+      )}
+
       <form className="c-cobro-form" onSubmit={guardar}>
         <Field label="Cuánto entregó (USD)">
           <input inputMode="decimal" value={monto} onChange={(e) => { setMonto(e.target.value); setReparto(null); }} placeholder="0.00" required />
@@ -367,6 +436,14 @@ function AnotarPago({ credito, alGuardar }: { credito: Credito; alGuardar: () =>
           <select value={metodo} onChange={(e) => setMetodo(e.target.value)}>
             {Object.entries(METODO_PAGO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
           </select>
+        </Field>
+        <Field label="De eso, cuánto es mora" ayuda="Si llegó tarde y está pagando el recargo. Dejalo vacío si no.">
+          <input
+            inputMode="decimal"
+            value={mora}
+            onChange={(e) => { setMora(e.target.value); setReparto(null); }}
+            placeholder="0.00"
+          />
         </Field>
         <Field label="Referencia">
           <input value={referencia} onChange={(e) => setReferencia(e.target.value)} placeholder="N° de transferencia o cheque" maxLength={120} />
@@ -471,6 +548,7 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
   const [editando, setEditando] = useState<Cuota | null>(null);
   const [cuantas, setCuantas] = useState("12");
   const [desde, setDesde] = useState("");
+  const [quitar, setQuitar] = useState("");
   const [busy, setBusy] = useState(false);
   const [falla, setFalla] = useState("");
   /**
@@ -479,17 +557,62 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
    */
   const haySeguro = credito.cuotas.some((c) => (c.insuranceCents ?? 0) > 0);
 
+  /** Si el calendario todavía no existe, la fecha de arranque es obligatoria. */
+  const primeraVez = credito.cuotas.length === 0 || !credito.cuotas.some((c) => c.dueDate);
+
   async function generar() {
     if (busy) return;
     setBusy(true); setFalla("");
     try {
       const n = Number(cuantas);
       if (!Number.isInteger(n) || n < 1) throw new Error("Decí cuántas cuotas agregar.");
+      if (primeraVez && !desde) {
+        throw new Error(
+          "Poné la fecha de la primera cuota, la que dice el contrato. De ahí salen el día de pago y las demás fechas.",
+        );
+      }
       await api("/financiamientos/" + credito.id + "/cuotas", "POST", {
         cantidad: n,
         ...(desde ? { desde } : {}),
       });
       setDesde("");
+      recargar();
+    } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
+  }
+
+  /** Quitar una cuota suelta. El servidor no deja si ya tiene pagos encima. */
+  async function quitarCuota(c: Cuota) {
+    if (busy) return;
+    if (!confirm(`¿Quitar la cuota ${c.number} del calendario?`)) return;
+    setBusy(true); setFalla("");
+    try {
+      await api("/cuotas/" + c.id, "DELETE");
+      recargar();
+    } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
+  }
+
+  /**
+   * Quitar las últimas N de un solo golpe.
+   *
+   * Nace de un caso real: se generaron 108 cuotas de una y había que volver
+   * atrás. De una en una son 108 clics, y eso termina en un calendario que
+   * nadie arregla.
+   */
+  async function quitarUltimas() {
+    if (busy) return;
+    const n = Number(quitar);
+    if (!Number.isInteger(n) || n < 1) { setFalla("Decí cuántas cuotas quitar."); return; }
+    if (!confirm(`¿Quitar las últimas ${n} cuotas del calendario?`)) return;
+    setBusy(true); setFalla("");
+    try {
+      const r = await api<{ quitadas: number; conservadas: number }>(
+        "/financiamientos/" + credito.id + "/cuotas/quitar", "POST", { cantidad: n },
+      );
+      if (r.conservadas > 0) {
+        setFalla(
+          `Se quitaron ${r.quitadas}. Las otras ${r.conservadas} ya tienen pagos aplicados: para quitarlas hay que anular el pago primero.`,
+        );
+      }
       recargar();
     } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
   }
@@ -564,7 +687,12 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
                       {(() => { const e = estadoVisible(c, falta.total); return <span className={"c-chip " + (c.vencida ? "no" : e.clase)}>{c.vencida ? "Vencida" : e.texto}</span>; })()}
                       {c.note && <small>{c.note}</small>}
                     </td>
-                    <td><button type="button" className="c-link" onClick={() => { setFalla(""); setEditando(c); }}>Corregir</button></td>
+                    <td className="c-nw">
+                      <button type="button" className="c-link" onClick={() => { setFalla(""); setEditando(c); }}>Corregir</button>
+                      {c.pagadoCents + c.moraPagadaCents === 0 && (
+                        <button type="button" className="c-link c-rojo" onClick={() => quitarCuota(c)}>Quitar</button>
+                      )}
+                    </td>
                   </tr>
                 );
               })}
@@ -577,18 +705,37 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
         <Field label="Agregar cuántas cuotas">
           <input inputMode="numeric" value={cuantas} onChange={(e) => setCuantas(e.target.value)} />
         </Field>
-        <Field label="Desde qué fecha">
-          <input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} />
+        <Field
+          label={primeraVez ? "Fecha de la primera cuota *" : "Desde qué fecha"}
+          ayuda={primeraVez ? "La que dice el contrato. De ahí sale el día de pago." : undefined}
+        >
+          <input type="date" value={desde} onChange={(e) => setDesde(e.target.value)} required={primeraVez} />
         </Field>
         <div className="c-fila-botones" style={{ gridColumn: "auto" }}>
           <button type="button" disabled={busy} onClick={generar}>{busy ? "Agregando…" : "Agregar al calendario"}</button>
         </div>
-        {credito.cuotas.length > 0 && (
+        {!primeraVez && (
           <p style={{ gridColumn: "1/-1", marginTop: 0 }}>
             Si dejás la fecha en blanco, las nuevas siguen a la última que ya existe.
           </p>
         )}
       </div>
+
+      {credito.cuotas.length > 0 && (
+        <div className="c-cobro-form" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
+          <Field label="Quitar las últimas" ayuda="Se cuentan desde la cuota más alta hacia atrás.">
+            <input inputMode="numeric" value={quitar} onChange={(e) => setQuitar(e.target.value)} placeholder="Ej. 96" />
+          </Field>
+          <div className="c-fila-botones" style={{ gridColumn: "auto" }}>
+            <button type="button" className="c-peligro" disabled={busy} onClick={quitarUltimas}>
+              {busy ? "Quitando…" : "Quitar del calendario"}
+            </button>
+          </div>
+          <p style={{ gridColumn: "1/-1", marginTop: 0 }}>
+            Una cuota que ya tiene pagos aplicados no se quita: primero hay que anular el pago.
+          </p>
+        </div>
+      )}
       <ErrorBox message={falla} />
 
       {editando && (
@@ -662,7 +809,6 @@ function CorregirCredito({ credito, cerrar, alGuardar }: { credito: Credito; cer
         installmentCents: plata("installmentCents"),
         insuranceCents: plata("insuranceCents"),
         lateFeeCents: plata("lateFeeCents"),
-        dueDayLabel: t("dueDayLabel") || null,
         periodicity: t("periodicity"),
         creditorName: t("creditorName") || null,
         status: t("status"),
@@ -702,7 +848,6 @@ function CorregirCredito({ credito, cerrar, alGuardar }: { credito: Credito; cer
                 <option value="trimestral">Cada tres meses</option>
               </select>
             </Field>
-            <Field label="Qué día paga"><input name="dueDayLabel" maxLength={120} defaultValue={credito.dueDayLabel ?? ""} /></Field>
             <Field label="A nombre de quién está el contrato"><input name="creditorName" maxLength={200} defaultValue={credito.creditorName ?? ""} /></Field>
             <Field label="Estado del crédito">
               <select name="status" defaultValue={credito.status}>
@@ -752,8 +897,35 @@ export function FichaFinanciamiento() {
             <button type="button" className="c-link" onClick={() => setCorrigiendo(true)}>Corregir el crédito</button>
             <Link className="c-link" to={"/comercial/clientes/" + c.customerId}>Ver el expediente del cliente →</Link>
             {c.creditorName && <span>Contrato a nombre de {c.creditorName}</span>}
-            {c.dueDayLabel && <span>Paga {c.dueDayLabel}</span>}
+            {(() => {
+              /**
+               * El día de pago y el vencimiento final salen del calendario, no
+               * de un campo que alguien teclea. Así no pueden contradecirlo:
+               * si el contrato dice «30 de cada mes», eso ya está en la fecha
+               * de la primera cuota, y repetirlo a mano solo abre la puerta a
+               * que un día digan cosas distintas.
+               */
+              const plan = planDePago(c);
+              if (!plan) return null;
+              return (
+                <>
+                  <span>Paga {plan.diaTexto}</span>
+                  {plan.ultima && <span>Última cuota: {dia(plan.ultima)}</span>}
+                </>
+              );
+            })()}
           </div>
+
+          {c.cuotasSinFecha > 0 && (
+            <div className="c-aviso">
+              {c.cuotasSinFecha === 1
+                ? "Hay 1 cuota sin fecha. "
+                : `Hay ${c.cuotasSinFecha} cuotas sin fecha. `}
+              Mientras no la tengan no vencen nunca, no suman a lo que el cliente debe hoy y no se
+              le puede avisar que le toca pagar. Quitalas y volvé a generarlas poniendo la fecha de
+              la primera cuota.
+            </div>
+          )}
 
           <div className="c-resumen">
             <div><span>Abonado al crédito</span><strong>{money(c.pagadoCents)}</strong><small>Sin contar seguro ni mora.</small></div>
@@ -839,7 +1011,14 @@ export function EstadoCuentaFinanciamiento() {
             <div className="c-paper-number">
               <span>ESTADO DE CUENTA</span>
               <p>Al {dia(x.corte)}</p>
-              {x.credito.dueDayLabel && <p>Paga {x.credito.dueDayLabel}</p>}
+              {x.credito.diaDePago !== null && (
+                <p>
+                  Paga{" "}
+                  {x.credito.periodicity === "trimestral"
+                    ? `el ${x.credito.diaDePago}, cada tres meses`
+                    : `${x.credito.diaDePago} de cada mes`}
+                </p>
+              )}
               {x.credito.installmentCents !== null && <p>Cuota de {money(x.credito.installmentCents)}</p>}
             </div>
           </div>

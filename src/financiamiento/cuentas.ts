@@ -150,11 +150,33 @@ export function resumenDeCredito(
       ? null
       : Math.max(0, credito.priceCents - (credito.downPaymentCents ?? 0) - pagadoCents - capitalAbonadoCents);
 
-  const estado: "al-dia" | "mora" | "con-acuerdo" =
-    cuotasVencidas > 0 ? "mora" : diferidoCents > 0 ? "con-acuerdo" : "al-dia";
+  /**
+   * Cuotas que deben plata y no tienen fecha.
+   *
+   * Una cuota sin fecha no vence nunca —`vencida` exige una fecha cumplida— y
+   * por eso un credito con el calendario entero en blanco decia «al dia»
+   * aunque no se hubiera pagado un centavo. El numero era correcto y la
+   * respuesta era mentira: no hay nada vencido porque no hay nada fechado.
+   *
+   * Tampoco se le puede avisar al cliente que le toca pagar, que es para lo
+   * que existe un calendario. Asi que se cuenta aparte y se dice.
+   */
+  const cuotasSinFecha = vistas.filter(
+    (v) => !v.dueDate && v.status !== "condonada" && v.faltanteCents > 0,
+  ).length;
+
+  const estado: "al-dia" | "mora" | "con-acuerdo" | "sin-fechas" =
+    cuotasVencidas > 0
+      ? "mora"
+      : cuotasSinFecha > 0
+        ? "sin-fechas"
+        : diferidoCents > 0
+          ? "con-acuerdo"
+          : "al-dia";
 
   return {
     estado,
+    cuotasSinFecha,
     facturadoCents,
     pagadoCents,
     vencidoCents,

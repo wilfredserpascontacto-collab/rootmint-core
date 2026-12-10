@@ -84,6 +84,10 @@ const generarSchema = z.object({
   expectedCents: centavos.optional(),
 });
 
+const quitarCuotasSchema = z.object({
+  cantidad: z.number().int().min(1, "Decí cuántas cuotas quitar.").max(360),
+});
+
 /**
  * Los conceptos a los que se puede mandar plata. El seguro NO es uno: va dentro
  * de la cuota, y por eso no se puede aplicar un pago «al seguro» (migracion
@@ -180,6 +184,36 @@ async function cargarCredito(id: string, hoy: string) {
   return { credito, resumen: resumenDeCredito(credito, cuotas, aplicaciones.map((f) => f.a), hoy) };
 }
 
+/**
+ * Cuales de estas cuotas ya tienen plata encima.
+ *
+ * Una cuota con pagos aplicados no se quita. Borrarla dejaria las
+ * aplicaciones apuntando a una fila que ya no existe, y el estado de cuenta
+ * del cliente perderia la explicacion de a donde se fue su dinero. Si el pago
+ * estuvo mal, primero se anula el recibo; entonces si se puede quitar.
+ */
+/** El dia del mes que manda el contrato, leido de las cuotas ya fechadas. */
+function diaDePagoDelPlan(fechas: (string | null)[]): number | null {
+  const dias = fechas.filter((f): f is string => !!f).map((f) => Number(f.slice(8, 10)));
+  return dias.length ? Math.max(...dias) : null;
+}
+
+async function cuotasConPagos(ids: string[]): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  const filas = await db
+    .select({ id: financingApplications.installmentId })
+    .from(financingApplications)
+    .innerJoin(financingReceipts, eq(financingReceipts.id, financingApplications.receiptId))
+    .where(
+      and(
+        inArray(financingApplications.installmentId, ids),
+        isNull(financingReceipts.deletedAt),
+        isNull(financingReceipts.annulledAt),
+      ),
+    );
+  return new Set(filas.map((f) => f.id).filter((x): x is string => !!x));
+}
+
 export async function financiamientoRoutes(app: FastifyInstance) {
   /**
    * La lista: quien me debe.
@@ -254,6 +288,7 @@ export async function financiamientoRoutes(app: FastifyInstance) {
         installmentCents: f.c.installmentCents,
         customer: { id: f.clienteId, name: f.clienteNombre },
         estado: r.estado,
+        cuotasSinFecha: r.cuotasSinFecha,
         facturadoCents: r.facturadoCents,
         pagadoCents: r.pagadoCents,
         vencidoCents: r.vencidoCents,
@@ -388,6 +423,26 @@ export async function financiamientoRoutes(app: FastifyInstance) {
       .orderBy(asc(installments.number))
       .limit(1);
 
+    /**
+     * Sin fecha no se arma calendario. Y no es una formalidad.
+     *
+     * Una cuota sin fecha no vence nunca: no entra en lo vencido, no suma a lo
+     * que el cliente debe hoy, y el credito dice «al dia» para siempre aunque
+     * no se haya pagado nada. Tampoco se le puede avisar a nadie que le toca
+     * pagar, porque no hay dia que avisar.
+     *
+     * La fecha de la primera cuota es un dato del contrato, no algo que el
+     * sistema deba adivinar. De ella sale el dia de pago y, con el, todas las
+     * demas fechas.
+     */
+    if (!datos.data.desde && !ultima?.dueDate) {
+      return reply.code(400).send({
+        error:
+          "Decí desde qué fecha arranca la primera cuota, la que dice el contrato. " +
+          "De ahí salen el día de pago y todas las fechas que siguen.",
+      });
+    }
+
     const base = datos.data.desde ?? ultima?.dueDate ?? null;
     const ancla = Number((datos.data.desde ?? primera?.dueDate ?? "").slice(8, 10)) || null;
     // Con fecha dada, la primera nueva es esa misma; sin ella, un periodo
@@ -447,6 +502,16 @@ export async function financiamientoRoutes(app: FastifyInstance) {
 
   app.delete("/cuotas/:id", async (req, reply) => {
     const { id } = req.params as { id: string };
+
+    const conPagos = await cuotasConPagos([id]);
+    if (conPagos.has(id)) {
+      return reply.code(409).send({
+        error:
+          "Esa cuota ya tiene pagos aplicados, así que no se puede quitar. " +
+          "Si el pago estuvo mal, anulalo primero y después quitá la cuota.",
+      });
+    }
+
     const [fila] = await db
       .update(installments)
       .set({ deletedAt: new Date() })
@@ -461,6 +526,63 @@ export async function financiamientoRoutes(app: FastifyInstance) {
       oldValues: fila,
     });
     return { ok: true };
+  });
+
+  /**
+   * Quitar las ultimas N cuotas de un credito.
+   *
+   * Existe por un caso real: se generaron 108 cuotas de un tiron y habia que
+   * volver atras. Quitarlas de una en una son 108 clics, y eso no lo hace
+   * nadie: se deja el calendario mal y el sistema entero deja de servir.
+   *
+   * Va desde la ultima hacia atras y se detiene en la primera que tenga pagos
+   * aplicados. Nunca salta sobre una cuota pagada para borrar las de mas
+   * atras: eso dejaria huecos en la numeracion del calendario.
+   */
+  app.post("/financiamientos/:id/cuotas/quitar", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = quitarCuotasSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const cuotas = await db
+      .select({ id: installments.id, number: installments.number })
+      .from(installments)
+      .where(and(eq(installments.financingId, id), isNull(installments.deletedAt)))
+      .orderBy(desc(installments.number));
+    if (!cuotas.length) return reply.code(404).send({ error: "Ese crédito no tiene cuotas." });
+
+    const candidatas = cuotas.slice(0, datos.data.cantidad);
+    const conPagos = await cuotasConPagos(candidatas.map((c) => c.id));
+
+    const aQuitar: string[] = [];
+    for (const c of candidatas) {
+      if (conPagos.has(c.id)) break;
+      aQuitar.push(c.id);
+    }
+    if (!aQuitar.length) {
+      return reply.code(409).send({
+        error:
+          "La última cuota ya tiene pagos aplicados, así que no se puede quitar. " +
+          "Anulá el pago primero.",
+      });
+    }
+
+    const userId = getUserId(req);
+    await db.transaction(async (tx) => {
+      await tx
+        .update(installments)
+        .set({ deletedAt: new Date() })
+        .where(inArray(installments.id, aQuitar));
+      await logActivity(tx, {
+        userId,
+        entity: "financing",
+        entityId: id,
+        action: "update",
+        newValues: { cuotasQuitadas: aQuitar.length },
+      });
+    });
+
+    return { quitadas: aQuitar.length, conservadas: candidatas.length - aQuitar.length };
   });
 
   /**
@@ -602,7 +724,17 @@ export async function financiamientoRoutes(app: FastifyInstance) {
         installmentCents: cargado.credito.installmentCents,
         /** De la cuota, cuanto es seguro. Ya va adentro: es desglose, no un cargo. */
         insuranceCents: cargado.credito.insuranceCents,
-        dueDayLabel: cargado.credito.dueDayLabel,
+        /**
+         * El dia de pago sale del calendario, no de un campo tecleado.
+         *
+         * Se toma el MAYOR dia del mes entre las cuotas fechadas: un credito
+         * que se paga el 30 tiene su cuota de febrero el 28 porque el mes no
+         * llega, y leer esa fila diria «paga 28». El recorte de fin de mes
+         * solo baja el dia, nunca lo sube, asi que el mayor es el del
+         * contrato.
+         */
+        diaDePago: diaDePagoDelPlan(r.cuotas.map((c) => c.dueDate)),
+        periodicity: cargado.credito.periodicity,
       },
       /** Lo que de verdad entrego, mora incluida: el numero que el cliente reconoce. */
       entregadoCents: r.entregadoCents,

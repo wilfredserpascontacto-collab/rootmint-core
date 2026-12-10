@@ -98,3 +98,10 @@
 #commercial .c-reparto-pie{display:flex;flex-wrap:wrap;gap:16px;align-items:center;margin-top:14px;padding-top:12px;border-top:1px solid #e4e8dd;font-size:13px}
 #commercial .c-reparto-pie>span:first-child{font-weight:600;font-variant-numeric:tabular-nums}
 @media (max-width:760px){#commercial .c-reparto-filas li{grid-template-columns:1fr 1fr;gap:6px}#commercial .c-reparto-filas li>select:first-child{grid-column:1/-1}}
+
+/* Un botón que quita algo. Se ve distinto del resto a propósito: borrar
+   noventa y seis cuotas no debería sentirse igual que guardar un campo. */
+#commercial .c-peligro{border-color:#e9b7a8;color:#9a3b25;background:#fff7f4}
+#commercial .c-peligro:hover:not(:disabled){background:#fdeee9}
+/* El «Quitar» de cada renglón, al lado de «Corregir». */
+#commercial td .c-link + .c-link{margin-left:14px}
