@@ -13,6 +13,7 @@
  */
 
 import type { financings, installments, financingApplications } from "../db/schema-financiamiento.js";
+import { cuotaDelPlan, saldoDeCapital, type DatosDelPlan } from "./amortizacion.js";
 
 type Credito = typeof financings.$inferSelect;
 type Cuota = typeof installments.$inferSelect;
@@ -144,11 +145,79 @@ export function resumenDeCredito(
     .filter((a) => a.concept === "favor")
     .reduce((t, a) => t + a.amountCents, 0);
 
+  /**
+   * De lo que el cliente lleva pagado, cuanto se fue en seguro.
+   *
+   * Importa porque el seguro NO abona la deuda: ese dinero se va a la
+   * aseguradora. Restarlo del capital como si fuera abono es regalarle plata
+   * al cliente en los libros.
+   *
+   * Con Hector el error se veia exacto: 6 cuotas de $746.91 restadas enteras
+   * daban un saldo de $17,518.54 cuando su propia hoja decia $18,358.54. La
+   * diferencia eran $840.00, que son seis meses de seguro a $140. En 36 cuotas
+   * habrian sido $5,040 de deuda desaparecida.
+   *
+   * Se prorratea: si de una cuota de $746.91 lleva pagada la mitad, se cuenta
+   * la mitad de sus $140 de seguro.
+   */
+  const seguroPagadoCents = vistas.reduce((t, v) => {
+    const esperado = v.expectedCents ?? 0;
+    const seguro = v.insuranceCents ?? 0;
+    if (esperado <= 0 || seguro <= 0 || v.pagadoCents <= 0) return t;
+    const proporcion = Math.min(1, v.pagadoCents / esperado);
+    return t + Math.round(seguro * proporcion);
+  }, 0);
+
+  /** Lo pagado que de verdad bajo la deuda: sin la parte del seguro. */
+  const abonadoAlCapitalCents = Math.max(0, pagadoCents - seguroPagadoCents);
+
   /** Cuanto falta en total. Null = no se puede saber porque falta el precio. */
   const faltaTotalCents =
     credito.priceCents === null
       ? null
-      : Math.max(0, credito.priceCents - (credito.downPaymentCents ?? 0) - pagadoCents - capitalAbonadoCents);
+      : Math.max(
+          0,
+          credito.priceCents - (credito.downPaymentCents ?? 0) - abonadoAlCapitalCents - capitalAbonadoCents,
+        );
+
+  /** Cuotas enteramente cubiertas. Es lo que el cliente cuenta: «llevo diez». */
+  const cuotasPagadas = vistas.filter((v) => (v.expectedCents ?? 0) > 0 && v.faltanteCents === 0).length;
+
+  /**
+   * El plan del contrato: capital, plazo, tasa y como se cobra el interes.
+   *
+   * Con los cuatro datos el sistema puede contestar las dos preguntas que de
+   * verdad hace el negocio: cuanto tendria que ser la cuota —util para
+   * comprobar la que esta escrita— y cuanto debe el cliente si quiere
+   * liquidar hoy. Si falta alguno, los dos quedan en null y se dice.
+   */
+  const capitalFinanciadoCents =
+    credito.priceCents === null ? null : Math.max(0, credito.priceCents - (credito.downPaymentCents ?? 0));
+
+  const plan: DatosDelPlan | null =
+    capitalFinanciadoCents === null
+      ? null
+      : {
+          capitalCents: capitalFinanciadoCents,
+          annualRateMilli: credito.annualRateMilli,
+          plazo: credito.termCount,
+          periodicidad: credito.periodicity,
+          modo: credito.rateMode,
+        };
+
+  /** La cuota que sale del contrato. Sirve para contrastar la que se tecleó. */
+  const cuotaCalculadaCents = plan ? cuotaDelPlan(plan) : null;
+
+  /**
+   * Cuanto debe de capital si quiere pagar todo hoy.
+   *
+   * No es sumar las cuotas que faltan: esas traen adentro los intereses de los
+   * meses que el cliente ya no va a usar.
+   */
+  const saldoCapitalCents = plan ? saldoDeCapital(plan, cuotasPagadas) : null;
+
+  /** Cuotas del contrato que todavia no se pagan. Null si no se sabe el plazo. */
+  const cuotasQueFaltan = credito.termCount === null ? null : Math.max(0, credito.termCount - cuotasPagadas);
 
   /**
    * Cuotas que deben plata y no tienen fecha.
@@ -177,6 +246,14 @@ export function resumenDeCredito(
   return {
     estado,
     cuotasSinFecha,
+    cuotasPagadas,
+    cuotasQueFaltan,
+    plazoDelContrato: credito.termCount,
+    capitalFinanciadoCents,
+    cuotaCalculadaCents,
+    saldoCapitalCents,
+    seguroPagadoCents,
+    abonadoAlCapitalCents,
     facturadoCents,
     pagadoCents,
     vencidoCents,

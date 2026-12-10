@@ -52,6 +52,9 @@ const camposCredito = {
   dueDayLabel: z.string().trim().max(120).nullish(),
   periodicity: z.enum(["mensual", "trimestral"]).optional(),
   annualRateMilli: z.number().int().min(0).max(100_000).nullish(),
+  /** Cuantas CUOTAS son, no cuantos meses: en un trimestral de un año son 4. */
+  termCount: z.number().int().min(1, "El plazo es de al menos una cuota.").max(600).nullish(),
+  rateMode: z.enum(["saldos", "plano"]).optional(),
   creditorName: z.string().trim().max(200).nullish(),
   notes: z.string().trim().max(4000).nullish(),
 };
@@ -289,6 +292,9 @@ export async function financiamientoRoutes(app: FastifyInstance) {
         customer: { id: f.clienteId, name: f.clienteNombre },
         estado: r.estado,
         cuotasSinFecha: r.cuotasSinFecha,
+        cuotasPagadas: r.cuotasPagadas,
+        cuotasQueFaltan: r.cuotasQueFaltan,
+        saldoCapitalCents: r.saldoCapitalCents,
         facturadoCents: r.facturadoCents,
         pagadoCents: r.pagadoCents,
         vencidoCents: r.vencidoCents,

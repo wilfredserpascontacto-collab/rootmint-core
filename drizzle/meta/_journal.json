@@ -141,6 +141,13 @@
       "when": 1796940000000,
       "tag": "0019_seguro_dentro_de_la_cuota",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797100000000,
+      "tag": "0020_plazo_y_tasa",
+      "breakpoints": true
     }
   ]
 }

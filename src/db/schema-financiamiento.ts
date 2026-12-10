@@ -28,6 +28,9 @@ import { users, customers } from "./schema.js";
 /** Cada cuanto toca pagar. Hay clientes con cuota trimestral: asumir mensual los deja fuera. */
 export const financingPeriodicityEnum = pgEnum("financing_periodicity", ["mensual", "trimestral"]);
 
+/** Sobre saldos (cuota fija de siempre) o plano (el interes repartido parejo). */
+export const financingRateModeEnum = pgEnum("financing_rate_mode", ["saldos", "plano"]);
+
 /** En que anda el credito. «Anulado» no borra: deja de contar y se puede explicar. */
 export const financingStatusEnum = pgEnum("financing_status", ["vigente", "liquidado", "anulado"]);
 
@@ -105,11 +108,39 @@ export const financings = pgTable(
      * Vacio = se desconoce. Cero es un valor legitimo y frecuente: hay
      * creditos donde «las cuotas son solo capital».
      *
-     * Se guarda como DATO. Este modulo no amortiza: no reparte la cuota entre
-     * capital e intereses ni arma tablas francesas. Si alguna vez hace falta,
-     * se construye encima, sobre algo que ya funciona.
+     * Junto con `termCount` y `rateMode` es lo que permite calcular la cuota y
+     * el saldo de capital. Durante un tiempo este campo se guardo y no se uso
+     * para nada: estaba el dato y el sistema seguia sin poder decir cuanto
+     * debia un cliente que queria liquidar.
      */
     annualRateMilli: integer("annual_rate_milli"),
+
+    /**
+     * Cuantas CUOTAS son, no cuantos meses.
+     *
+     * En un credito trimestral de un año son 4, no 12. Se cuenta en cuotas
+     * porque asi esta escrito el contrato y asi lo dice el cliente: «me faltan
+     * doce».
+     *
+     * Vacio = no se sabe. Sin este dato el sistema deducia el plazo de cuantas
+     * filas tenia el calendario, y entonces un credito de 36 cuotas al que
+     * alguien le genero 108 era, para el sistema, un credito de 108.
+     */
+    termCount: integer("term_count"),
+
+    /**
+     * Como se calculo la cuota. Hay contratos de las dos clases.
+     *
+     * - «saldos»: el interes se cobra cada periodo sobre lo que todavia se
+     *   debe. Es la cuota fija de siempre.
+     * - «plano»: el interes se calcula una vez sobre el capital completo y se
+     *   reparte entre todas las cuotas.
+     *
+     * El mismo 8% sobre $22,000 a 48 cuotas da $537.08 de un modo y $605.00
+     * del otro. No es un detalle: son $3,351 en el plazo completo, y es la
+     * diferencia entre un saldo de liquidacion correcto y uno inventado.
+     */
+    rateMode: financingRateModeEnum("rate_mode").notNull().default("saldos"),
 
     /**
      * A nombre de quien quedo el credito.

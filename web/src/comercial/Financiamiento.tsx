@@ -187,6 +187,9 @@ export function FinanciamientoNuevo() {
     const f = new FormData(e.currentTarget);
     const t = (k: string) => String(f.get(k) ?? "").trim();
     const plata = (k: string) => { const v = t(k); return v === "" ? null : cents(v); };
+    const entero = (k: string) => { const v = t(k); return v === "" ? null : Number(v); };
+    /** La tasa se escribe en %, se guarda en milésimas: 10% = 100. */
+    const tasa = (k: string) => { const v = t(k); return v === "" ? null : Math.round(Number(v) * 10); };
     try {
       const body = {
         customerId: t("customerId"),
@@ -199,6 +202,9 @@ export function FinanciamientoNuevo() {
         insuranceCents: plata("insuranceCents"),
         lateFeeCents: plata("lateFeeCents"),
         periodicity: t("periodicity") || "mensual",
+        termCount: entero("termCount"),
+        annualRateMilli: tasa("annualRatePct"),
+        rateMode: t("rateMode") || "saldos",
         creditorName: t("creditorName") || null,
         notes: t("notes") || null,
       };
@@ -253,6 +259,18 @@ export function FinanciamientoNuevo() {
             <select name="periodicity" defaultValue="mensual">
               <option value="mensual">Cada mes</option>
               <option value="trimestral">Cada tres meses</option>
+            </select>
+          </Field>
+          <Field label="Cuántas cuotas son" ayuda="El plazo del contrato. En un crédito trimestral de un año son 4, no 12.">
+            <input name="termCount" inputMode="numeric" placeholder="38" />
+          </Field>
+          <Field label="Interés anual (%)" ayuda="Escribí 0 si no lleva interés: el precio se reparte en partes iguales.">
+            <input name="annualRatePct" inputMode="decimal" placeholder="10" />
+          </Field>
+          <Field label="Cómo se cobra el interés" ayuda="Sobre saldos es la cuota fija de siempre. Plano reparte el interés parejo.">
+            <select name="rateMode" defaultValue="saldos">
+              <option value="saldos">Sobre saldos</option>
+              <option value="plano">Plano</option>
             </select>
           </Field>
           <Field label="Notas" wide>
@@ -624,6 +642,9 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
     const f = new FormData(e.currentTarget);
     const t = (k: string) => String(f.get(k) ?? "").trim();
     const plata = (k: string) => { const v = t(k); return v === "" ? null : cents(v); };
+    const entero = (k: string) => { const v = t(k); return v === "" ? null : Number(v); };
+    /** La tasa se escribe en %, se guarda en milésimas: 10% = 100. */
+    const tasa = (k: string) => { const v = t(k); return v === "" ? null : Math.round(Number(v) * 10); };
     try {
       await api("/cuotas/" + editando.id, "PATCH", {
         dueDate: t("dueDate") || null,
@@ -799,6 +820,9 @@ function CorregirCredito({ credito, cerrar, alGuardar }: { credito: Credito; cer
     const f = new FormData(e.currentTarget);
     const t = (k: string) => String(f.get(k) ?? "").trim();
     const plata = (k: string) => { const v = t(k); return v === "" ? null : cents(v); };
+    const entero = (k: string) => { const v = t(k); return v === "" ? null : Number(v); };
+    /** La tasa se escribe en %, se guarda en milésimas: 10% = 100. */
+    const tasa = (k: string) => { const v = t(k); return v === "" ? null : Math.round(Number(v) * 10); };
     try {
       await api("/financiamientos/" + credito.id, "PATCH", {
         label: t("label"),
@@ -810,6 +834,9 @@ function CorregirCredito({ credito, cerrar, alGuardar }: { credito: Credito; cer
         insuranceCents: plata("insuranceCents"),
         lateFeeCents: plata("lateFeeCents"),
         periodicity: t("periodicity"),
+        termCount: entero("termCount"),
+        annualRateMilli: tasa("annualRatePct"),
+        rateMode: t("rateMode") || "saldos",
         creditorName: t("creditorName") || null,
         status: t("status"),
         notes: t("notes") || null,
@@ -846,6 +873,18 @@ function CorregirCredito({ credito, cerrar, alGuardar }: { credito: Credito; cer
               <select name="periodicity" defaultValue={credito.periodicity}>
                 <option value="mensual">Cada mes</option>
                 <option value="trimestral">Cada tres meses</option>
+              </select>
+            </Field>
+            <Field label="Cuántas cuotas son" ayuda="El plazo del contrato.">
+              <input name="termCount" inputMode="numeric" defaultValue={credito.termCount ?? ""} placeholder="38" />
+            </Field>
+            <Field label="Interés anual (%)" ayuda="0 si no lleva interés.">
+              <input name="annualRatePct" inputMode="decimal" defaultValue={credito.annualRateMilli === null ? "" : credito.annualRateMilli / 10} placeholder="10" />
+            </Field>
+            <Field label="Cómo se cobra el interés">
+              <select name="rateMode" defaultValue={credito.rateMode}>
+                <option value="saldos">Sobre saldos</option>
+                <option value="plano">Plano</option>
               </select>
             </Field>
             <Field label="A nombre de quién está el contrato"><input name="creditorName" maxLength={200} defaultValue={credito.creditorName ?? ""} /></Field>
@@ -936,10 +975,43 @@ export function FichaFinanciamiento() {
             <div>
               <span>Le falta en total</span>
               <strong>{c.faltaTotalCents === null ? "—" : money(c.faltaTotalCents)}</strong>
+              {c.seguroPagadoCents > 0 && <small>Ya sin los {money(c.seguroPagadoCents)} de seguro: eso no abona.</small>}
+            </div>
+            <div>
+              <span>Si liquida hoy</span>
+              <strong>{c.saldoCapitalCents === null ? "—" : money(c.saldoCapitalCents)}</strong>
+              <small>
+                {c.saldoCapitalCents === null
+                  ? "Falta precio, plazo o interés."
+                  : "Capital. Sin los intereses que no va a usar."}
+              </small>
+            </div>
+            <div>
+              <span>Cuotas</span>
+              <strong>
+                {c.plazoDelContrato === null ? c.cuotasPagadas : `${c.cuotasPagadas} de ${c.plazoDelContrato}`}
+              </strong>
+              <small>{c.cuotasQueFaltan === null ? "Falta el plazo del contrato." : `Faltan ${c.cuotasQueFaltan}.`}</small>
             </div>
           </div>
 
           <ul className="c-avisos" role="status">
+            {/*
+              La cuota calculada contra la escrita. Si no coinciden, una de las
+              dos está mal, y vale más saberlo ahora que cuando el cliente
+              reclame. Se tolera un dólar de redondeo: los contratos redondean
+              a su manera y no vale la pena discutir centavos.
+            */}
+            {c.cuotaCalculadaCents !== null && c.installmentCents !== null &&
+              Math.abs(c.cuotaCalculadaCents - c.installmentCents) > 100 && (
+              <li>
+                La cuota escrita es <strong>{money(c.installmentCents)}</strong>, pero con este capital,
+                este plazo y este interés debería ser <strong>{money(c.cuotaCalculadaCents)}</strong>.
+                {c.rateMode === "saldos"
+                  ? " Si el contrato cobra el interés plano en vez de sobre saldos, cambialo en «Corregir el crédito»: son dos números muy distintos."
+                  : " Revisá si el contrato es sobre saldos en vez de plano."}
+              </li>
+            )}
             {c.faltaTotalCents === null && (
               <li>
                 No se puede decir cuánto le falta en total porque el crédito no tiene precio de venta cargado.

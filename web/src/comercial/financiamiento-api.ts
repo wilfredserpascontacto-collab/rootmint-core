@@ -70,6 +70,11 @@ export type CreditoEnLista = {
   estado: EstadoCredito;
   /** Cuotas que deben plata y no tienen fecha: no vencen nunca y no se pueden avisar. */
   cuotasSinFecha: number;
+  cuotasPagadas: number;
+  /** Del plazo del contrato, cuántas faltan. Null si no se sabe el plazo. */
+  cuotasQueFaltan: number | null;
+  /** Lo que debe si quiere liquidar hoy. Null si falta precio, plazo o tasa. */
+  saldoCapitalCents: number | null;
   facturadoCents: number;
   pagadoCents: number;
   vencidoCents: number;
@@ -119,12 +124,21 @@ export type Credito = {
   dueDayLabel: string | null;
   periodicity: "mensual" | "trimestral";
   annualRateMilli: number | null;
+  /** Cuántas CUOTAS son, no cuántos meses. Null = no se sabe. */
+  termCount: number | null;
+  /** Si el interés se cobra sobre saldos o plano. */
+  rateMode: "saldos" | "plano";
   creditorName: string | null;
   status: "vigente" | "liquidado" | "anulado";
   notes: string | null;
   estado: EstadoCredito;
   /** Cuotas que deben plata y no tienen fecha: no vencen nunca y no se pueden avisar. */
   cuotasSinFecha: number;
+  cuotasPagadas: number;
+  /** Del plazo del contrato, cuántas faltan. Null si no se sabe el plazo. */
+  cuotasQueFaltan: number | null;
+  /** Lo que debe si quiere liquidar hoy. Null si falta precio, plazo o tasa. */
+  saldoCapitalCents: number | null;
   facturadoCents: number;
   pagadoCents: number;
   vencidoCents: number;
@@ -137,6 +151,13 @@ export type Credito = {
   seguroDelPlanCents: number;
   sinSeguroDelPlanCents: number;
   capitalAbonadoCents: number;
+  plazoDelContrato: number | null;
+  capitalFinanciadoCents: number | null;
+  /** La cuota que sale del contrato. Sirve para contrastar la escrita. */
+  cuotaCalculadaCents: number | null;
+  /** De lo pagado, cuánto se fue en seguro. No abona la deuda. */
+  seguroPagadoCents: number;
+  abonadoAlCapitalCents: number;
   favorCents: number;
   faltaTotalCents: number | null;
   debeHoyCents: number;
