@@ -807,6 +807,33 @@ export async function financiamientoRoutes(app: FastifyInstance) {
       .find((x) => !propias.has(x));
     if (ajena) return reply.code(400).send({ error: "Una de las cuotas no es de este crédito." });
 
+    /**
+     * No se puede sacar del saldo a favor mas de lo que hay. Al anotar un pago
+     * esto ya se comprobaba; al corregirlo se habia quedado sin comprobar, y
+     * por ahi el saldo podia terminar en negativo.
+     *
+     * El saldo disponible se mide SIN las aplicaciones de este mismo pago,
+     * porque se van a reemplazar: si no, un pago que ya tenia $316 a favor se
+     * estaria midiendo contra su propio aporte.
+     */
+    const suyas = await db
+      .select({ concept: financingApplications.concept, amountCents: financingApplications.amountCents })
+      .from(financingApplications)
+      .where(eq(financingApplications.receiptId, id));
+    const favorDeEstePago = suyas
+      .filter((a) => a.concept === "favor")
+      .reduce((t, a) => t + a.amountCents, 0);
+    const favorDisponible = cargado.resumen.favorCents - favorDeEstePago;
+
+    const sacadoDelFavor = -aplicaciones
+      .filter((a) => a.concept === "favor" && a.amountCents < 0)
+      .reduce((t, a) => t + a.amountCents, 0);
+    if (sacadoDelFavor > favorDisponible) {
+      return reply.code(400).send({
+        error: `El cliente tiene ${(Math.max(0, favorDisponible) / 100).toFixed(2)} a favor y se están usando ${(sacadoDelFavor / 100).toFixed(2)}.`,
+      });
+    }
+
     const userId = getUserId(req);
     const guardado = await db.transaction(async (tx) => {
       const [fila] = await tx

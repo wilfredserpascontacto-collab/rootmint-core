@@ -815,9 +815,28 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
             <form onSubmit={guardarCuota}>
               <div className="c-form-grid">
                 <Field label="Vence"><input name="dueDate" type="date" defaultValue={editando.dueDate ?? ""} /></Field>
-                <Field label="Estado">
-                  <select name="status" defaultValue={editando.status}>
-                    {Object.entries(ESTADO_CUOTA).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+                {/*
+                  «Pagada» no está en esta lista a propósito, y antes sí estaba.
+                  Era un botón desconectado: se elegía, se guardaba, y la cuota
+                  seguía apareciendo Vencida y sumando a lo que el cliente debe.
+
+                  Si una cuota está pagada o no, lo dice la plata, no un campo:
+                  una fila cubierta aparece Pagada sola. Lo que un campo sí
+                  puede decir es lo que el sistema no tiene forma de saber: que
+                  se le dio plazo al cliente, o que se le perdonó.
+                */}
+                <Field
+                  label="Estado"
+                  ayuda={
+                    estadoVisible(editando, faltaDeCuota(editando).total, hoySV()).texto === "Pagada"
+                      ? "Ahora mismo figura Pagada, porque está cubierta."
+                      : "«Pagada» aparece sola cuando se cubre con pagos."
+                  }
+                >
+                  <select name="status" defaultValue={editando.status === "pagada" ? "pendiente" : editando.status}>
+                    <option value="pendiente">Pendiente</option>
+                    <option value="diferida">{ESTADO_CUOTA.diferida}</option>
+                    <option value="condonada">{ESTADO_CUOTA.condonada}</option>
                   </select>
                 </Field>
                 <Field label="Cuota (USD)"><input name="expectedCents" inputMode="decimal" defaultValue={editando.expectedCents === null ? "" : aTexto(editando.expectedCents)} /></Field>
@@ -830,6 +849,11 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
                 </Field>
               </div>
               <p className="c-ficha-nota">
+                Una cuota pasa a <strong>Pagada</strong> sola, cuando los pagos la cubren. No se marca a
+                mano: si se pudiera, el sistema diría que está pagada y a la vez que no entró la plata,
+                y esas dos cosas no pueden ser ciertas al mismo tiempo. Para dar por saldada una cuota
+                sin cobrarla está «Condonada».
+                <br /><br />
                 «Diferida por acuerdo» es para cuando se le dijo al cliente que se la esperaban: deja de
                 contar como mora aunque su fecha ya pasó, y se informa aparte. La mora se escribe acá, no
                 se calcula sola: la decide quien cobra.
