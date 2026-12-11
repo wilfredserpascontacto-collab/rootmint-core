@@ -171,13 +171,38 @@ export function resumenDeCredito(
   /** Lo pagado que de verdad bajo la deuda: sin la parte del seguro. */
   const abonadoAlCapitalCents = Math.max(0, pagadoCents - seguroPagadoCents);
 
-  /** Cuanto falta en total. Null = no se puede saber porque falta el precio. */
+  /**
+   * Lo que al cliente todavia le falta entregar por este credito.
+   *
+   * Es la suma de lo que falta en cada cuota del calendario, mas la mora que
+   * debe, menos lo que tiene a su favor y lo que abono directo a capital.
+   *
+   * NO es el capital pendiente. Aca adentro van los intereses de todos los
+   * meses que faltan, y por eso este numero SIEMPRE es mayor que
+   * `saldoCapitalCents`: liquidar hoy sale mas barato que seguir pagando.
+   *
+   * Antes esto se calculaba restandole los pagos al capital, como si cada
+   * centavo pagado fuera abono. No lo es: de la primera cuota de Grillo, de
+   * $506.00, solo $307.54 bajaron el capital; los otros $198.46 fueron
+   * intereses del mes. Con aquel error, el FAW de Jose Adilio con 4 cuotas
+   * pagadas decia «le falta $21,883.48» y «si liquida hoy $22,505.53»:
+   * liquidar salia mas caro que seguir debiendo cinco años, que es
+   * imposible. Un cliente que viera las dos cifras juntas tendria razon en
+   * desconfiar de las dos.
+   *
+   * Null solo cuando no hay ninguna cuota con monto: sin calendario no hay
+   * nada que sumar, y contestar $0.00 seria decirle que no debe nada.
+   */
+  const cuotasConMonto = vistas.filter((v) => v.expectedCents !== null);
   const faltaTotalCents =
-    credito.priceCents === null
+    cuotasConMonto.length === 0
       ? null
       : Math.max(
           0,
-          credito.priceCents - (credito.downPaymentCents ?? 0) - abonadoAlCapitalCents - capitalAbonadoCents,
+          cuotasConMonto.reduce((t, v) => t + v.faltanteCents, 0) +
+            moraPendienteCents -
+            favorCents -
+            capitalAbonadoCents,
         );
 
   /** Cuotas enteramente cubiertas. Es lo que el cliente cuenta: «llevo diez». */

@@ -186,7 +186,7 @@ export type EstadoDeCuenta = {
   llevaPagadoCents: number;
   cuotasPagadas: number;
   leFaltaPagarCents: number | null;
-  faltaElPrecio: boolean;
+  sinCalendario: boolean;
   vencidoCents: number;
   diferidoCents: number;
   moraPendienteCents: number;

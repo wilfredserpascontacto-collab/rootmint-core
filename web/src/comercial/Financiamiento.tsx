@@ -149,7 +149,7 @@ export function Financiamientos() {
                     <td className="c-num">{money(c.pagadoCents)}</td>
                     <td className="c-num">
                       {c.faltaTotalCents === null
-                        ? <small>Falta el precio</small>
+                        ? <small>Sin calendario</small>
                         : money(c.faltaTotalCents)}
                     </td>
                     <td><Link className="c-link" to={c.id}>Abrir →</Link></td>
@@ -1213,7 +1213,11 @@ export function FichaFinanciamiento() {
             <div>
               <span>Le falta en total</span>
               <strong>{c.faltaTotalCents === null ? "—" : money(c.faltaTotalCents)}</strong>
-              {c.seguroPagadoCents > 0 && <small>Ya sin los {money(c.seguroPagadoCents)} de seguro: eso no abona.</small>}
+              <small>
+                {c.faltaTotalCents === null
+                  ? "Todavía no hay calendario que sumar."
+                  : "Las cuotas que faltan, con sus intereses. Liquidar hoy sale menos."}
+              </small>
             </div>
             <div>
               <span>Si liquida hoy</span>
@@ -1255,9 +1259,9 @@ export function FichaFinanciamiento() {
             )}
             {c.faltaTotalCents === null && (
               <li>
-                No se puede decir cuánto le falta en total porque el crédito no tiene precio de venta cargado.
-                Mientras tanto sí se pueden anotar pagos: para eso está. Cuando aparezca el contrato,
-                agregalo en <strong>Corregir el crédito</strong>, aquí arriba.
+                No se puede decir cuánto le falta en total porque el crédito todavía no tiene
+                calendario de cuotas. Armálo más abajo y el número aparece solo. Mientras tanto
+                sí se pueden anotar pagos: para eso está.
               </li>
             )}
             {c.diferidoCents > 0 && (
@@ -1372,9 +1376,9 @@ export function EstadoCuentaFinanciamiento() {
             </div>
             <div>
               <h3>Lo que le falta</h3>
-              {x.faltaElPrecio ? (
+              {x.sinCalendario ? (
                 <p style={{ fontSize: 15 }}>
-                  No podemos darle este dato todavía porque falta registrar el precio del contrato.
+                  No podemos darle este dato todavía porque falta registrar el calendario de cuotas.
                   Preferimos decírselo a darle un número equivocado.
                 </p>
               ) : (

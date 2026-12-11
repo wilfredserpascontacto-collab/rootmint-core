@@ -1069,7 +1069,7 @@ export async function financiamientoRoutes(app: FastifyInstance) {
       cuotasPagadas: r.cuotas.filter((c) => c.faltanteCents === 0 && (c.expectedCents ?? 0) > 0).length,
       leFaltaPagarCents: r.faltaTotalCents,
       /** Cuando no hay precio cargado, esto explica por que no hay total. */
-      faltaElPrecio: r.faltaTotalCents === null,
+      sinCalendario: r.faltaTotalCents === null,
       vencidoCents: r.vencidoCents,
       diferidoCents: r.diferidoCents,
       moraPendienteCents: r.moraPendienteCents,
