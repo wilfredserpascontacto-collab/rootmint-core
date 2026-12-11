@@ -180,10 +180,13 @@ export type EstadoDeCuenta = {
   };
   /** Lo que de verdad entregó, mora incluida: el número que el cliente reconoce. */
   entregadoCents: number;
-  /** El desglose del plan. Llega, pero la hoja del cliente no lo imprime. */
+  /** El desglose del plan entero. */
   seguroDelPlanCents: number;
   sinSeguroDelPlanCents: number;
   llevaPagadoCents: number;
+  /** Y el desglose de lo que ya pagó: esto sí sale impreso. */
+  seguroPagadoCents: number;
+  abonadoAlCapitalCents: number;
   cuotasPagadas: number;
   leFaltaPagarCents: number | null;
   sinCalendario: boolean;

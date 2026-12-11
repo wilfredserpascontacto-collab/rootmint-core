@@ -1055,17 +1055,20 @@ export async function financiamientoRoutes(app: FastifyInstance) {
       },
       /** Lo que de verdad entrego, mora incluida: el numero que el cliente reconoce. */
       entregadoCents: r.entregadoCents,
-      /**
-       * De todo el plan, cuanto es seguro y cuanto financiamiento.
-       *
-       * Van en la respuesta porque son un dato, pero la hoja que se le imprime
-       * al cliente NO los muestra: la cuota se cobra como un solo numero y no
-       * se dan explicaciones de seguros en el mostrador. El desglose se mira
-       * adentro, en la libreta del credito.
-       */
+      /** De todo el plan, cuanto es seguro y cuanto financiamiento. */
       seguroDelPlanCents: r.seguroDelPlanCents,
       sinSeguroDelPlanCents: r.sinSeguroDelPlanCents,
       llevaPagadoCents: r.pagadoCents,
+      /**
+       * De lo que lleva pagado, cuanto fue seguro y cuanto financiamiento.
+       *
+       * La hoja del cliente SI los muestra. El contrato desglosa la cuota de
+       * esa manera, y decir «$2,271.52 abonados al credito» cuando $340.00
+       * fueron a la aseguradora es escribir un numero que la hoja misma
+       * contradice mas abajo.
+       */
+      seguroPagadoCents: r.seguroPagadoCents,
+      abonadoAlCapitalCents: r.abonadoAlCapitalCents,
       cuotasPagadas: r.cuotas.filter((c) => c.faltanteCents === 0 && (c.expectedCents ?? 0) > 0).length,
       leFaltaPagarCents: r.faltaTotalCents,
       /** Cuando no hay precio cargado, esto explica por que no hay total. */

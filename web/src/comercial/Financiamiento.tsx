@@ -126,7 +126,7 @@ export function Financiamientos() {
               <thead>
                 <tr>
                   <th>Cliente</th><th>Qué se vendió</th><th>Estado</th>
-                  <th className="c-num">Debe hoy</th><th className="c-num">Abonado</th>
+                  <th className="c-num">Debe hoy</th><th className="c-num">Entregado</th>
                   <th className="c-num">Le falta</th><th></th>
                 </tr>
               </thead>
@@ -1357,20 +1357,27 @@ export function EstadoCuentaFinanciamiento() {
               <h3>Lo que ha entregado</h3>
               <p style={{ fontSize: 24, color: "#24332d" }}><strong>{money(x.entregadoCents)}</strong></p>
               <p>{x.cuotasPagadas === 1 ? "1 cuota cubierta" : x.cuotasPagadas + " cuotas cubiertas"}</p>
-              {/*
-                * El desglose no es adorno. Quien entrego $10,589 y lee
-                * «lleva pagado $9,569» viene a reclamar, y tiene razon en
-                * preguntar a donde se fue la diferencia: es mora, o plata que
-                * quedo a su favor. Decirlo aqui evita la discusion.
+{/*
+                * El desglose no es adorno. Quien entrego $2,271.52 y lee
+                * «abonados al credito: $2,271.52» no tiene como saber que
+                * $340.00 se fueron a la aseguradora, y quien lea
+                * «$1,931.52» sin explicacion viene a reclamar los $340 que
+                * faltan. Las dos cifras juntas contestan la pregunta antes
+                * de que se haga.
                 *
-                * Del seguro no se dice nada a proposito. La cuota se cobra
-                * como un solo numero, con el seguro ya adentro, y esta hoja es
-                * la que ve el cliente: abrir ahi un desglose es abrir una
-                * conversacion que nadie necesita en el mostrador. Quien
-                * quiera el detalle lo tiene en la libreta, adentro.
+                * El contrato desglosa la cuota asi, de modo que la hoja del
+                * cliente tambien. La cuota se COBRA como un solo numero; eso
+                * no cambia.
                 */}
               <p style={{ fontSize: 13 }}>
-                De eso, {money(x.llevaPagadoCents)} abonados al crédito
+                {x.seguroPagadoCents > 0 ? (
+                  <>
+                    De eso, {money(x.abonadoAlCapitalCents)} al financiamiento y{" "}
+                    {money(x.seguroPagadoCents)} de seguro
+                  </>
+                ) : (
+                  <>De eso, {money(x.llevaPagadoCents)} abonados al crédito</>
+                )}
                 {x.favorCents > 0 && <>. Quedan {money(x.favorCents)} a su favor</>}.
               </p>
             </div>
