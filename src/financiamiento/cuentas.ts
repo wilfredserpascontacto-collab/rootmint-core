@@ -190,12 +190,18 @@ export function resumenDeCredito(
    * imposible. Un cliente que viera las dos cifras juntas tendria razon en
    * desconfiar de las dos.
    *
-   * Null solo cuando no hay ninguna cuota con monto: sin calendario no hay
-   * nada que sumar, y contestar $0.00 seria decirle que no debe nada.
+   * Null cuando el calendario no cubre el contrato entero: sin plazo, o con
+   * menos cuotas armadas que el plazo, lo que se puede sumar no es lo que
+   * falta. Esto salio importando la cartera vieja: catorce creditos no traen
+   * plazo en el expediente, y con solo las cuotas ya pagadas en el
+   * calendario, sumar daba $0.00 y la pantalla decia «al dia, no debe nada»
+   * de gente que debe miles. Un numero que no se sabe se dice «—», no cero.
    */
   const cuotasConMonto = vistas.filter((v) => v.expectedCents !== null);
+  const calendarioIncompleto =
+    credito.termCount === null || cuotasConMonto.length < credito.termCount;
   const faltaTotalCents =
-    cuotasConMonto.length === 0
+    cuotasConMonto.length === 0 || calendarioIncompleto
       ? null
       : Math.max(
           0,

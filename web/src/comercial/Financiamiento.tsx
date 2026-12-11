@@ -1279,9 +1279,12 @@ export function FichaFinanciamiento() {
             )}
             {c.faltaTotalCents === null && (
               <li>
-                No se puede decir cuánto le falta en total porque el crédito todavía no tiene
-                calendario de cuotas. Armálo más abajo y el número aparece solo. Mientras tanto
-                sí se pueden anotar pagos: para eso está.
+                No se puede decir cuánto le falta en total: el calendario todavía no cubre el
+                contrato entero. {c.plazoDelContrato === null
+                  ? "Falta el plazo — cuántas cuotas son."
+                  : `Hay ${c.cuotas.length} cuotas armadas de las ${c.plazoDelContrato} del contrato.`}{" "}
+                Completálo más abajo y el número aparece solo. Mientras tanto sí se pueden
+                anotar pagos: para eso está.
               </li>
             )}
             {c.diferidoCents > 0 && (

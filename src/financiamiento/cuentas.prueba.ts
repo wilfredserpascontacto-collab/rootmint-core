@@ -118,5 +118,20 @@ comprobarQue(
 const todoPago = resumenDeCredito(credito, calendario(), pagosDeLasPrimeras(60), HOY);
 comprobar("Pagadas las 60, no le falta nada", todoPago.faltaTotalCents, 0);
 
+/**
+ * El caso que destapo la importacion de la cartera vieja: catorce creditos no
+ * traen el plazo en el expediente. Si solo se arman las cuotas que ya se
+ * pagaron, sumar lo que falta da cero, y la pantalla decia «al dia, no debe
+ * nada» de clientes que deben miles.
+ */
+const soloLasPagadas = calendario().slice(0, 14);
+const parcial = resumenDeCredito(credito, soloLasPagadas, pagosDeLasPrimeras(14), HOY);
+comprobar("Calendario corto contra el plazo: no se sabe cuanto falta", parcial.faltaTotalCents, null);
+comprobar("Pero las 14 cuotas pagadas si se cuentan", parcial.cuotasPagadas, 14);
+
+const sinPlazo = { ...(credito as object), termCount: null } as never;
+const nadieSabe = resumenDeCredito(sinPlazo, soloLasPagadas, pagosDeLasPrimeras(14), HOY);
+comprobar("Sin plazo tampoco se inventa un total", nadieSabe.faltaTotalCents, null);
+
 console.log(fallas === 0 ? "\nTodo bien." : `\n${fallas} fallas.`);
 if (fallas > 0) process.exit(1);

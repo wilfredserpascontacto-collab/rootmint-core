@@ -32,6 +32,7 @@ import { hoyEnElSalvador } from "../lib/fechas.js";
 import { getUserId } from "../lib/request-context.js";
 import { dia, texto } from "../lib/validar.js";
 import { resumenDeCredito } from "../financiamiento/cuentas.js";
+import { enElPeriodo } from "../financiamiento/fechas.js";
 
 /** Un credito de mas de veinte millones de dolares es un dedazo, no una venta. */
 const TOPE_CENTAVOS = 2_000_000_000;
@@ -181,24 +182,6 @@ function quitarTildes(s: string) {
   return r.toLowerCase();
 }
 
-/**
- * La fecha que cae `meses` despues de `base`, en el dia `ancla`.
- *
- * El ancla importa y es la razon de que esto no encadene una fecha con la
- * siguiente. Un credito que se paga «29 de cada mes» no tiene 29 de febrero:
- * esa cuota cae el 28. Pero si la siguiente se calculara sumandole un mes al
- * 28, marzo caeria el 28, y abril tambien, y el calendario entero quedaria
- * corrido un dia para siempre. Con el ancla, febrero cae el 28 y marzo vuelve
- * al 29, que es lo que dice el contrato.
- */
-function enElPeriodo(base: string, meses: number, ancla: number): string {
-  const [a, m] = base.split("-").map(Number);
-  const indice = a! * 12 + (m! - 1) + meses;
-  const anio = Math.floor(indice / 12);
-  const mes = (indice % 12) + 1;
-  const ultimo = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
-  return `${anio}-${String(mes).padStart(2, "0")}-${String(Math.min(ancla, ultimo)).padStart(2, "0")}`;
-}
 
 async function cargarCredito(id: string, hoy: string) {
   const [credito] = await db
