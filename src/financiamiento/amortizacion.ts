@@ -153,6 +153,13 @@ export function tablaDeAmortizacion(d: DatosDelPlan): RenglonAmortizacion[] {
  * Lo que la empresa decida hacer con eso —perdonar el interes futuro, cobrar
  * una penalizacion por pago anticipado— es una politica del negocio y se
  * decide arriba, no aqui. Aca solo esta el saldo.
+ *
+ * ML Motors lo confirmo el 11 de diciembre de 2026: liquidar es pagar el
+ * capital pendiente y nada mas. Sin penalizacion por pago anticipado y sin
+ * los intereses del plazo que el cliente ya no va a usar. Esto NO es un
+ * descuido ni un calculo a medias: es la politica, preguntada y contestada.
+ * Quien venga a «arreglarlo» sumandole las cuotas que faltan, que pregunte
+ * primero.
  */
 export function saldoDeCapital(d: DatosDelPlan, cuotasPagadas: number): number | null {
   const tabla = tablaDeAmortizacion(d);
