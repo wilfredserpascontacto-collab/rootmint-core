@@ -15,7 +15,7 @@
     "prueba:costo": "tsx src/bloques/costo.prueba.ts",
     "prueba:cuentas": "tsx src/financiamiento/cuentas.prueba.ts",
     "prueba:amortizacion": "tsx src/financiamiento/amortizacion.prueba.ts",
-    "importar:creditos": "tsx scripts/importar-creditos.ts",
+    "importar:creditos": "tsx src/importar-creditos.ts",
     "prueba:garantia": "tsx src/servicio/garantia.prueba.ts",
     "web:dev": "npm --prefix web run dev",
     "web:build": "npm --prefix web run build",

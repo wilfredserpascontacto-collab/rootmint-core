@@ -1,5 +1,5 @@
 /**
- * Importa la cartera de creditos de ML Motors desde `datos-carga.json`.
+ * Importa la cartera de creditos de ML Motors.
  *
  * Por que un script y no la pantalla: son 35 creditos y 100 cuotas con
  * historial. A ese volumen, teclear es garantia de error, y un pago mal
@@ -20,48 +20,23 @@
  *    haria y se va. La version que escribe hay que pedirla a proposito.
  *
  * Se corre desde la terminal del contenedor:
- *     npx tsx scripts/importar-creditos.ts              (en seco)
- *     npx tsx scripts/importar-creditos.ts --de-verdad  (escribe)
+ *     node dist/importar-creditos.js              (en seco)
+ *     node dist/importar-creditos.js --de-verdad  (escribe)
  */
 
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
 import { and, eq, isNull } from "drizzle-orm";
-import { db } from "../src/db/client.js";
-import { customers } from "../src/db/schema.js";
+import { db } from "./db/client.js";
+import { customers } from "./db/schema.js";
 import {
   financings,
   installments,
   financingReceipts,
   financingApplications,
-} from "../src/db/schema-financiamiento.js";
-import { enElPeriodo, diaDe } from "../src/financiamiento/fechas.js";
+} from "./db/schema-financiamiento.js";
+import { enElPeriodo, diaDe } from "./financiamiento/fechas.js";
+import { CREDITOS, type CreditoParaImportar } from "./financiamiento/datos-carga.js";
 
-type CuotaPagada = { vence: string; pago: string; montoCents: number };
-type Credito = {
-  codigo: string;
-  cliente: string;
-  telefono: string | null;
-  credito: string;
-  cuotaCents: number | null;
-  seguroCents: number | null;
-  periodicidad: "mensual" | "trimestral";
-  plazo: number | null;
-  primaCents: number | null;
-  precioCents: number | null;
-  tasaMilesimas: number | null;
-  modo: "saldos" | "plano";
-  moraCents: number | null;
-  primeraCuota: string | null;
-  nota: string;
-  cuotasPagadas: CuotaPagada[];
-};
-
-const aquí = dirname(fileURLToPath(import.meta.url));
-const datos = JSON.parse(readFileSync(join(aquí, "datos-carga.json"), "utf8")) as {
-  creditos: Credito[];
-};
+type Credito = CreditoParaImportar;
 
 const deVerdad = process.argv.includes("--de-verdad");
 const plata = (c: number | null) => (c === null ? "—" : "$" + (c / 100).toFixed(2));
@@ -72,6 +47,7 @@ let creditosSaltados = 0;
 let cuotasCreadas = 0;
 let pagosCreados = 0;
 const avisos: string[] = [];
+const vistosEnSeco = new Set<string>();
 
 /** El cliente, buscado por nombre exacto. Si no esta, se crea. */
 async function clienteDe(c: Credito): Promise<string> {
@@ -82,8 +58,17 @@ async function clienteDe(c: Credito): Promise<string> {
     .limit(1);
   if (existe) return existe.id;
 
+  // En seco no se escribe, asi que el mismo cliente volveria a contarse por
+  // cada uno de sus creditos. Se lleva la cuenta aparte para que el numero
+  // que se imprime sea el que de verdad se va a crear.
+  if (!deVerdad) {
+    if (!vistosEnSeco.has(c.cliente)) {
+      vistosEnSeco.add(c.cliente);
+      clientesNuevos++;
+    }
+    return "nuevo-" + c.cliente;
+  }
   clientesNuevos++;
-  if (!deVerdad) return "nuevo-" + c.cliente;
   const [fila] = await db
     .insert(customers)
     .values({
@@ -234,7 +219,7 @@ console.log(
     : "EN SECO: no se escribe nada. Para escribir, --de-verdad\n",
 );
 
-for (const c of datos.creditos) await importar(c);
+for (const c of CREDITOS) await importar(c);
 
 console.log("\n──────────────────────────────────────────");
 console.log(`clientes nuevos:   ${clientesNuevos}`);

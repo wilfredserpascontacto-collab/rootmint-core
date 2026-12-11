@@ -15,3 +15,6 @@ web/tsconfig.tsbuildinfo
 .sites-runtime/
 # Lo que deja el arnés de pruebas: una base y un registro por prueba.
 .pruebas/
+
+# copias que quedaron del script de importacion al mudarlo a src/
+scripts/_movido-*
