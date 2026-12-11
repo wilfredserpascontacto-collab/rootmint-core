@@ -1197,7 +1197,15 @@ export function FichaFinanciamiento() {
           )}
 
           <div className="c-resumen">
-            <div><span>Abonado al crédito</span><strong>{money(c.pagadoCents)}</strong><small>Sin contar seguro ni mora.</small></div>
+            <div>
+              <span>Abonado al crédito</span>
+              <strong>{money(c.abonadoAlCapitalCents)}</strong>
+              <small>
+                {c.seguroPagadoCents > 0
+                  ? `Entregó ${money(c.pagadoCents)}, pero ${money(c.seguroPagadoCents)} eran de seguro.`
+                  : "Sin contar seguro ni mora."}
+              </small>
+            </div>
             <div className={c.debeHoyCents > 0 ? "c-debe" : "c-ok"}>
               <span>Debe hoy</span>
               <strong>{c.debeHoyCents > 0 ? money(c.debeHoyCents) : "Nada"}</strong>
@@ -1233,10 +1241,13 @@ export function FichaFinanciamiento() {
               a su manera y no vale la pena discutir centavos.
             */}
             {c.cuotaCalculadaCents !== null && c.installmentCents !== null &&
-              Math.abs(c.cuotaCalculadaCents - c.installmentCents) > 100 && (
+              Math.abs(c.cuotaCalculadaCents - (c.installmentCents - (c.insuranceCents ?? 0))) > 100 && (
               <li>
-                La cuota escrita es <strong>{money(c.installmentCents)}</strong>, pero con este capital,
-                este plazo y este interés debería ser <strong>{money(c.cuotaCalculadaCents)}</strong>.
+                La parte de financiamiento de la cuota es{" "}
+                <strong>{money(c.installmentCents - (c.insuranceCents ?? 0))}</strong>
+                {(c.insuranceCents ?? 0) > 0 && <> (los {money(c.installmentCents)} menos {money(c.insuranceCents!)} de seguro)</>},
+                pero con este capital, este plazo y este interés debería ser{" "}
+                <strong>{money(c.cuotaCalculadaCents)}</strong>.
                 {c.rateMode === "saldos"
                   ? " Si el contrato cobra el interés plano en vez de sobre saldos, cambialo en «Corregir el crédito»: son dos números muy distintos."
                   : " Revisá si el contrato es sobre saldos en vez de plano."}
