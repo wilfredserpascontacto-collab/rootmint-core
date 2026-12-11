@@ -67,6 +67,15 @@ export function Financiamientos() {
       debeHoy: l.reduce((t, c) => t + c.debeHoyCents, 0),
       vencido: l.reduce((t, c) => t + c.vencidoCents, 0),
       enMora: l.filter((c) => c.estado === "mora").length,
+      /**
+       * El tamaño de la cartera: todo lo que falta por cobrar.
+       *
+       * Sin esto la cabecera decia «debe hoy $0.00, en mora 0» sobre una
+       * cartera de decenas de miles, y se leia como que no hay nada que
+       * cobrar. Al dia no es lo mismo que saldado.
+       */
+      porCobrar: l.reduce((t, c) => t + (c.faltaTotalCents ?? 0), 0),
+      sinTotal: l.filter((c) => c.faltaTotalCents === null).length,
     };
   }, [filas]);
 
@@ -74,18 +83,29 @@ export function Financiamientos() {
     <>
       <Header
         title="Financiamiento"
-        subtitle="Quién debe, cuánto, y desde cuándo. Lo que ya se pagó no estorba."
+        subtitle="Los créditos a plazos: cuánto falta por cobrar, quién va atrasado y desde cuándo."
         action={<Link className="c-primary" to="nuevo">+ Nuevo crédito</Link>}
       />
 
       <div className="c-resumen">
+        <div>
+          <span>Por cobrar en total</span><strong>{money(totales.porCobrar)}</strong>
+          <small>
+            {(filas?.length ?? 0) === 1 ? "1 crédito vigente" : `${filas?.length ?? 0} créditos vigentes`}
+            {totales.sinTotal > 0 && `, ${totales.sinTotal} sin calendario`}
+          </small>
+        </div>
         <div className={totales.debeHoy > 0 ? "c-debe" : "c-ok"}>
-          <span>Debe hoy, en total</span><strong>{money(totales.debeHoy)}</strong>
+          <span>Vencido a hoy</span><strong>{money(totales.debeHoy)}</strong>
+          <small>
+            {totales.debeHoy > 0
+              ? `De eso, ${money(totales.vencido)} son cuotas`
+              : "Nadie va atrasado. Lo demás aún no vence."}
+          </small>
         </div>
-        <div className={totales.vencido > 0 ? "c-venc" : "c-ok"}>
-          <span>De eso, cuotas vencidas</span><strong>{money(totales.vencido)}</strong>
+        <div className={totales.enMora > 0 ? "c-venc" : "c-ok"}>
+          <span>Créditos en mora</span><strong>{totales.enMora}</strong>
         </div>
-        <div><span>Créditos en mora</span><strong>{totales.enMora}</strong></div>
       </div>
 
       <div className="c-toolbar">

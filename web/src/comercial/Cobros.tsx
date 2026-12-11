@@ -219,7 +219,7 @@ export function PorCobrarPantalla() {
   const x = d.data;
   return (
     <>
-      <Header title="Por cobrar" subtitle="Quién debe, cuánto, y desde cuándo. Lo que ya se pagó no aparece." />
+      <Header title="Facturas por cobrar" subtitle="Facturas emitidas que siguen sin pagarse. Los créditos a plazos no entran acá: esos viven en Financiamiento." />
       <ErrorBox message={d.error} />
       {x && (
         <>
@@ -230,7 +230,7 @@ export function PorCobrarPantalla() {
           </div>
           <section className="c-card c-pad">
             {x.clientes.length === 0
-              ? <Empty title="Nadie debe nada">Todo lo facturado está cobrado. Cuando se emita una factura y quede sin pagar, el cliente aparecerá acá.</Empty>
+              ? <Empty title="No hay facturas sin cobrar">Todo lo facturado está cobrado. Ojo: esto no cuenta los créditos a plazos — lo que deben los clientes financiados se mira en <strong>Financiamiento</strong>.</Empty>
               : (
                 <div className="c-scroll">
                   <table>

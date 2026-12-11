@@ -130,3 +130,6 @@
 #commercial .c-barra-seleccion button:disabled{opacity:.5;cursor:default}
 #commercial .c-barra-seleccion .c-link{border-color:transparent;background:none}
 #commercial .c-sep{width:1px;align-self:stretch;background:#d7dfda;margin:0 2px}
+
+/* La linea chica de las tarjetas del resumen: contexto, no adorno. */
+#commercial .c-resumen small{display:block;font-size:11.5px;color:var(--muted);margin-top:5px;line-height:1.35}
