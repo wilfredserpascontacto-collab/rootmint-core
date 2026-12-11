@@ -105,3 +105,28 @@
 #commercial .c-peligro:hover:not(:disabled){background:#fdeee9}
 /* El «Quitar» de cada renglón, al lado de «Corregir». */
 #commercial td .c-link + .c-link{margin-left:14px}
+
+/* Barra de acciones de la libreta: aparece cuando hay cuotas marcadas. */
+#commercial .c-barra-seleccion{
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;
+  margin:0 0 10px;padding:9px 12px;
+  border:1px solid #cfd8d2;border-radius:10px;background:#f3f7f4;
+  font-size:13px;position:sticky;top:0;z-index:2;
+}
+#commercial .c-barra-seleccion strong{white-space:nowrap}
+#commercial .c-barra-seleccion label{
+  display:flex;align-items:center;gap:6px;color:#55605a;white-space:nowrap;
+}
+#commercial .c-barra-seleccion input[type=text],
+#commercial .c-barra-seleccion input{
+  width:86px;padding:5px 7px;border:1px solid #cfd8d2;border-radius:7px;
+  font:inherit;text-align:right;background:#fff;
+}
+#commercial .c-barra-seleccion button{
+  padding:5px 10px;border:1px solid #cfd8d2;border-radius:7px;
+  background:#fff;font:inherit;cursor:pointer;white-space:nowrap;
+}
+#commercial .c-barra-seleccion button:hover:not(:disabled){background:#eaf0ec}
+#commercial .c-barra-seleccion button:disabled{opacity:.5;cursor:default}
+#commercial .c-barra-seleccion .c-link{border-color:transparent;background:none}
+#commercial .c-sep{width:1px;align-self:stretch;background:#d7dfda;margin:0 2px}

@@ -612,7 +612,9 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
   const [editando, setEditando] = useState<Cuota | null>(null);
   const [cuantas, setCuantas] = useState("12");
   const [desde, setDesde] = useState("");
-  const [quitar, setQuitar] = useState("");
+  const [seleccion, setSeleccion] = useState<Set<string>>(new Set());
+  const [montoBloque, setMontoBloque] = useState("");
+  const [moraBloque, setMoraBloque] = useState("");
   const [busy, setBusy] = useState(false);
   const [falla, setFalla] = useState("");
   /**
@@ -662,21 +664,51 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
    * atrás. De una en una son 108 clics, y eso termina en un calendario que
    * nadie arregla.
    */
-  async function quitarUltimas() {
-    if (busy) return;
-    const n = Number(quitar);
-    if (!Number.isInteger(n) || n < 1) { setFalla("Decí cuántas cuotas quitar."); return; }
-    if (!confirm(`¿Quitar las últimas ${n} cuotas del calendario?`)) return;
+  const marcada = (id: string) => seleccion.has(id);
+  const marcar = (id: string) => {
+    const n = new Set(seleccion);
+    n.has(id) ? n.delete(id) : n.add(id);
+    setSeleccion(n);
+  };
+  const marcarTodas = () =>
+    setSeleccion(seleccion.size === credito.cuotas.length ? new Set() : new Set(credito.cuotas.map((c) => c.id)));
+
+  const elegidas = [...seleccion];
+  const nSel = elegidas.length;
+
+  /** Quitar las seleccionadas. Las que ya tienen plata encima se saltan. */
+  async function quitarSeleccion() {
+    if (busy || !nSel) return;
+    if (!confirm(`¿Quitar ${nSel === 1 ? "esa cuota" : "esas " + nSel + " cuotas"} del calendario?`)) return;
+    await enBloque("/financiamientos/" + credito.id + "/cuotas/quitar", { ids: elegidas }, "quitadas");
+  }
+
+  /** Cambiarles el estado, la mora o el monto a todas las seleccionadas. */
+  async function cambiarSeleccion(cambios: Record<string, unknown>, pregunta?: string) {
+    if (busy || !nSel) return;
+    if (pregunta && !confirm(pregunta)) return;
+    await enBloque("/financiamientos/" + credito.id + "/cuotas/cambiar", { ids: elegidas, ...cambios }, "cambiadas");
+  }
+
+  /** Para los montos que se escriben a mano en la barra: si estan mal escritos, se avisa. */
+  function cambiarMonto(campo: "lateFeeCents" | "expectedCents", texto: string) {
+    let valor: number;
+    try { valor = cents(texto); } catch { setFalla("Ese monto no se entiende. Escribilo asi: 50.00"); return; }
+    void cambiarSeleccion({ [campo]: valor });
+  }
+
+  async function enBloque(ruta: string, cuerpo: Record<string, unknown>, verbo: "quitadas" | "cambiadas") {
     setBusy(true); setFalla("");
     try {
-      const r = await api<{ quitadas: number; conservadas: number }>(
-        "/financiamientos/" + credito.id + "/cuotas/quitar", "POST", { cantidad: n },
-      );
-      if (r.conservadas > 0) {
+      const r = await api<Record<string, number>>(ruta, "POST", cuerpo);
+      const hechas = r[verbo] ?? 0;
+      if ((r.conservadas ?? 0) > 0) {
         setFalla(
-          `Se quitaron ${r.quitadas}. Las otras ${r.conservadas} ya tienen pagos aplicados: para quitarlas hay que anular el pago primero.`,
+          `Se ${verbo === "quitadas" ? "quitaron" : "cambiaron"} ${hechas}. Las otras ${r.conservadas} ya tienen pagos aplicados y no se tocaron.`,
         );
       }
+      setSeleccion(new Set());
+      setMontoBloque(""); setMoraBloque("");
       recargar();
     } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
   }
@@ -718,10 +750,42 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
           las arma siguiendo la periodicidad del crédito. Después cada fila se corrige sola si hace falta.
         </Empty>
       ) : (
+        <>
+        {nSel > 0 && (
+          <div className="c-barra-seleccion">
+            <strong>{nSel === 1 ? "1 cuota marcada" : nSel + " cuotas marcadas"}</strong>
+            <button type="button" className="c-link" onClick={() => setSeleccion(new Set())}>Desmarcar</button>
+            <span className="c-sep" />
+            <button type="button" disabled={busy} onClick={() => cambiarSeleccion({ status: "condonada" }, `¿Condonar ${nSel === 1 ? "esa cuota" : "esas " + nSel + " cuotas"}? Dejan de contar como deuda.`)}>Condonar</button>
+            <button type="button" disabled={busy} onClick={() => cambiarSeleccion({ status: "diferida" })}>Diferir</button>
+            <button type="button" disabled={busy} onClick={() => cambiarSeleccion({ status: "pendiente" })}>Volver a pendiente</button>
+            <span className="c-sep" />
+            <label>Mora
+              <input inputMode="decimal" value={moraBloque} placeholder="50.00" onChange={(e) => setMoraBloque(e.target.value)} />
+            </label>
+            <button type="button" disabled={busy || !moraBloque.trim()} onClick={() => cambiarMonto("lateFeeCents", moraBloque)}>Ponerla</button>
+            <span className="c-sep" />
+            <label>Cuota
+              <input inputMode="decimal" value={montoBloque} placeholder="316.00" onChange={(e) => setMontoBloque(e.target.value)} />
+            </label>
+            <button type="button" disabled={busy || !montoBloque.trim()} onClick={() => cambiarMonto("expectedCents", montoBloque)}>Cambiarla</button>
+            <span className="c-sep" />
+            <button type="button" className="c-peligro" disabled={busy} onClick={quitarSeleccion}>Quitar</button>
+          </div>
+        )}
         <div className="c-scroll">
           <table>
             <thead>
               <tr>
+                <th style={{ width: 34 }}>
+                  <input
+                    type="checkbox"
+                    aria-label="Marcar todas"
+                    checked={nSel > 0 && nSel === credito.cuotas.length}
+                    ref={(el) => { if (el) el.indeterminate = nSel > 0 && nSel < credito.cuotas.length; }}
+                    onChange={marcarTodas}
+                  />
+                </th>
                 <th>N°</th><th>Vence</th>
                 <th className="c-num">Cuota</th>
                 {haySeguro && <th className="c-num">De eso, seguro</th>}
@@ -737,6 +801,14 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
                 const desglose = desgloseDeCuota(c);
                 return (
                   <tr key={c.id} style={c.status === "condonada" ? { opacity: .55 } : undefined}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        aria-label={"Marcar la cuota " + c.number}
+                        checked={marcada(c.id)}
+                        onChange={() => marcar(c.id)}
+                      />
+                    </td>
                     <td className="c-nw"><strong>{c.number}</strong></td>
                     <td className="c-nw">
                       {c.dueDate ? dia(c.dueDate) : <small>Sin fecha</small>}
@@ -766,6 +838,7 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
             </tbody>
           </table>
         </div>
+        </>
       )}
 
       <div className="c-cobro-form" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
@@ -790,16 +863,10 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
 
       {credito.cuotas.length > 0 && (
         <div className="c-cobro-form" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
-          <Field label="Quitar las últimas" ayuda="Se cuentan desde la cuota más alta hacia atrás.">
-            <input inputMode="numeric" value={quitar} onChange={(e) => setQuitar(e.target.value)} placeholder="Ej. 96" />
-          </Field>
-          <div className="c-fila-botones" style={{ gridColumn: "auto" }}>
-            <button type="button" className="c-peligro" disabled={busy} onClick={quitarUltimas}>
-              {busy ? "Quitando…" : "Quitar del calendario"}
-            </button>
-          </div>
           <p style={{ gridColumn: "1/-1", marginTop: 0 }}>
-            Una cuota que ya tiene pagos aplicados no se quita: primero hay que anular el pago.
+            Marcá las cuotas que querés tocar y usá la barra que aparece arriba de la tabla. Una cuota
+            que ya tiene pagos aplicados no se quita ni se le cambia el monto: primero hay que anular
+            el pago.
           </p>
         </div>
       )}

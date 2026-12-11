@@ -87,8 +87,35 @@ const generarSchema = z.object({
   expectedCents: centavos.optional(),
 });
 
+/**
+ * Quitar cuotas: por seleccion, o las ultimas N.
+ *
+ * Las dos formas conviven porque son dos momentos distintos. «Las ultimas N»
+ * es para deshacer una generacion que se fue de largo —se pidieron 108 y eran
+ * 36— y ahi nadie quiere ir marcando casillas. La seleccion es para el resto.
+ */
 const quitarCuotasSchema = z.object({
-  cantidad: z.number().int().min(1, "Decí cuántas cuotas quitar.").max(360),
+  ids: z.array(z.string().uuid()).min(1).max(360).optional(),
+  cantidad: z.number().int().min(1).max(360).optional(),
+}).refine((d) => !!d.ids || !!d.cantidad, {
+  message: "Decí cuáles cuotas quitar, o cuántas de las últimas.",
+});
+
+/**
+ * Cambiar varias cuotas de un golpe.
+ *
+ * Lo que se manda se aplica igual a todas las seleccionadas. Sirve para los
+ * casos que de a una son impracticables: condonar las doce que quedaron
+ * cuando el cliente devolvio el camion, ponerle la mora del mes a las cinco
+ * que se atrasaron, o corregir el monto cuando el credito entero se genero
+ * con la cuota equivocada.
+ */
+const cambiarCuotasSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, "Elegí al menos una cuota.").max(360),
+  status: z.enum(["pendiente", "diferida", "condonada"]).optional(),
+  lateFeeCents: centavos.nullish(),
+  expectedCents: centavos.nullish(),
+  insuranceCents: centavos.nullish(),
 });
 
 /**
@@ -572,19 +599,38 @@ export async function financiamientoRoutes(app: FastifyInstance) {
       .orderBy(desc(installments.number));
     if (!cuotas.length) return reply.code(404).send({ error: "Ese crédito no tiene cuotas." });
 
-    const candidatas = cuotas.slice(0, datos.data.cantidad);
+    const porSeleccion = !!datos.data.ids;
+    const elegidas = new Set(datos.data.ids ?? []);
+    const candidatas = porSeleccion
+      ? cuotas.filter((c) => elegidas.has(c.id))
+      : cuotas.slice(0, datos.data.cantidad);
+    if (!candidatas.length) {
+      return reply.code(404).send({ error: "Ninguna de esas cuotas es de este crédito." });
+    }
+
     const conPagos = await cuotasConPagos(candidatas.map((c) => c.id));
 
+    /**
+     * Las que tienen pagos encima no se tocan.
+     *
+     * Por seleccion se saltan y se quitan las demas: si alguien marco veinte y
+     * tres tienen pagos, quitar diecisiete y avisar es mas util que no hacer
+     * nada. Por «ultimas N» se corta en la primera, porque ahi el orden es el
+     * sentido: saltarsela dejaria un hueco en la numeracion.
+     */
     const aQuitar: string[] = [];
     for (const c of candidatas) {
-      if (conPagos.has(c.id)) break;
+      if (conPagos.has(c.id)) {
+        if (porSeleccion) continue;
+        break;
+      }
       aQuitar.push(c.id);
     }
     if (!aQuitar.length) {
       return reply.code(409).send({
-        error:
-          "La última cuota ya tiene pagos aplicados, así que no se puede quitar. " +
-          "Anulá el pago primero.",
+        error: porSeleccion
+          ? "Todas las que elegiste ya tienen pagos aplicados. Anulá el pago primero."
+          : "La última cuota ya tiene pagos aplicados, así que no se puede quitar. Anulá el pago primero.",
       });
     }
 
@@ -604,6 +650,70 @@ export async function financiamientoRoutes(app: FastifyInstance) {
     });
 
     return { quitadas: aQuitar.length, conservadas: candidatas.length - aQuitar.length };
+  });
+
+  /**
+   * Cambiar varias cuotas a la vez.
+   *
+   * Un credito de 38 cuotas generado con el monto equivocado son 38 ediciones
+   * de a una, y eso no lo hace nadie: se deja el calendario mal y el sistema
+   * deja de servir. Lo mismo para condonar las doce que quedaron cuando el
+   * cliente devolvio el camion.
+   *
+   * Lo que no se toca es lo que ya tiene plata encima. Cambiarle el monto a
+   * una cuota cobrada seria reescribir lo que de verdad paso: el cliente pago
+   * $316 porque eso decia, y dejarla en $361 le inventaria una deuda que
+   * nunca se le cobro. Esas se corrigen de a una, a conciencia.
+   */
+  app.post("/financiamientos/:id/cuotas/cambiar", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = cambiarCuotasSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    const { ids, ...cambios } = datos.data;
+    const hayCambios = Object.values(cambios).some((v) => v !== undefined);
+    if (!hayCambios) return reply.code(400).send({ error: "Decí qué querés cambiarles." });
+
+    const suyas = await db
+      .select({ id: installments.id })
+      .from(installments)
+      .where(
+        and(
+          eq(installments.financingId, id),
+          isNull(installments.deletedAt),
+          inArray(installments.id, ids),
+        ),
+      );
+    if (!suyas.length) {
+      return reply.code(404).send({ error: "Ninguna de esas cuotas es de este crédito." });
+    }
+
+    /** El monto solo se puede cambiar donde todavia no entro plata. */
+    const tocaElMonto = cambios.expectedCents !== undefined || cambios.insuranceCents !== undefined;
+    const conPagos = tocaElMonto ? await cuotasConPagos(suyas.map((c) => c.id)) : new Set<string>();
+    const aCambiar = suyas.map((c) => c.id).filter((x) => !conPagos.has(x));
+    if (!aCambiar.length) {
+      return reply.code(409).send({
+        error: "Todas las que elegiste ya tienen pagos aplicados, así que no se les puede cambiar el monto.",
+      });
+    }
+
+    const userId = getUserId(req);
+    await db.transaction(async (tx) => {
+      await tx
+        .update(installments)
+        .set({ ...cambios, updatedAt: new Date() })
+        .where(inArray(installments.id, aCambiar));
+      await logActivity(tx, {
+        userId,
+        entity: "financing",
+        entityId: id,
+        action: "update",
+        newValues: { cuotasCambiadas: aCambiar.length, cambios },
+      });
+    });
+
+    return { cambiadas: aCambiar.length, conservadas: suyas.length - aCambiar.length };
   });
 
   /**
