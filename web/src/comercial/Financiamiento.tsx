@@ -658,11 +658,12 @@ function Libreta({ credito, recargar }: { credito: Credito; recargar: () => void
   }
 
   /**
-   * Quitar las últimas N de un solo golpe.
+   * Marcar cuotas para tocarlas en bloque.
    *
    * Nace de un caso real: se generaron 108 cuotas de una y había que volver
    * atrás. De una en una son 108 clics, y eso termina en un calendario que
-   * nadie arregla.
+   * nadie arregla. Antes esto era un «quitar las últimas N», que no sirve
+   * cuando lo que hay que arreglar está en el medio.
    */
   const marcada = (id: string) => seleccion.has(id);
   const marcar = (id: string) => {
