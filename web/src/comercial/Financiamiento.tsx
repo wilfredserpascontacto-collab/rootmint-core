@@ -1082,6 +1082,119 @@ function CorregirCredito({ credito, cerrar, alGuardar }: { credito: Credito; cer
  * emisor de comprobantes: si te equivocaste, lo arreglás, igual que en la hoja
  * de Excel de donde salen estos datos.
  */
+/**
+ * La amortizacion: a donde se va cada cuota.
+ *
+ * Es la pregunta que el cliente hace cuando ve que lleva un año pagando y la
+ * deuda casi no baja. La respuesta esta aca: de las primeras cuotas, la mayor
+ * parte son intereses. No es un truco, es como funciona un credito sobre
+ * saldos, y verlo escrito evita la conversacion desagradable.
+ *
+ * Al lado de cuando vencia va cuando pago de verdad, porque son dos cosas
+ * distintas y la libreta las tenia separadas.
+ */
+function Amortizacion({ credito, pagos }: { credito: Credito; pagos: Pago[] | undefined }) {
+  const [todas, setTodas] = useState(false);
+
+  /** Cuando se pago cada cuota, y con cuantos pagos. Una puede juntar varios. */
+  const pagosDeCuota = useMemo(() => {
+    const m = new Map<number, string[]>();
+    for (const p of pagos ?? []) {
+      for (const a of p.aplicaciones) {
+        if (a.concept !== "cuota" || !a.installmentId) continue;
+        const n = credito.cuotas.find((c) => c.id === a.installmentId)?.number;
+        if (n === undefined) continue;
+        m.set(n, [...(m.get(n) ?? []), p.paidOn]);
+      }
+    }
+    for (const [n, fechas] of m) m.set(n, fechas.sort());
+    return m;
+  }, [pagos, credito.cuotas]);
+
+  if (!credito.amortizacion.length) {
+    return (
+      <section className="c-card c-pad">
+        <div className="c-section-head"><h2>La amortización</h2></div>
+        <Empty title="Todavía no se puede calcular">
+          Para repartir cada cuota entre intereses y capital hacen falta el precio, la prima,
+          el plazo y la tasa. Lo que falte se agrega en <strong>Corregir el crédito</strong>.
+        </Empty>
+      </section>
+    );
+  }
+
+  const pagadas = credito.cuotasPagadas;
+  const hasta = todas ? credito.amortizacion.length : Math.min(credito.amortizacion.length, pagadas + 6);
+  const filas = credito.amortizacion.slice(0, hasta);
+  const totalInteres = credito.amortizacion.reduce((t, f) => t + f.interesCents, 0);
+
+  return (
+    <section className="c-card c-pad">
+      <div className="c-section-head">
+        <h2>La amortización</h2>
+        <small>{money(totalInteres)} de intereses en todo el plazo</small>
+      </div>
+
+      <p className="c-nota-amort">
+        Así reparte el contrato cada cuota. Es el reparto <strong>pactado</strong>: el sistema no
+        cobra interés por día de atraso, cobra la mora. Por eso una cuota pagada tarde aparece
+        acá con el mismo interés que si hubiera pagado puntual.
+      </p>
+
+      <div className="c-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>N°</th><th>Vence</th><th>Pagó el</th>
+              <th className="c-num">Cuota</th>
+              <th className="c-num">Interés</th>
+              <th className="c-num">Capital</th>
+              <th className="c-num">Queda debiendo</th>
+            </tr>
+          </thead>
+          <tbody>
+            {filas.map((f) => {
+              const cuota = credito.cuotas.find((c) => c.number === f.numero);
+              const fechas = pagosDeCuota.get(f.numero) ?? [];
+              const laCuota = f.interesCents + f.capitalCents;
+              return (
+                <tr key={f.numero} className={fechas.length ? "" : "c-porvenir"}>
+                  <td className="c-nw"><strong>{f.numero}</strong></td>
+                  <td className="c-nw">{cuota?.dueDate ? dia(cuota.dueDate) : <small>—</small>}</td>
+                  <td className="c-nw">
+                    {fechas.length === 0 ? <small>—</small> : dia(fechas[fechas.length - 1]!)}
+                    {fechas.length > 1 && <small>en {fechas.length} pagos</small>}
+                  </td>
+                  <td className="c-num">{money(laCuota)}</td>
+                  <td className="c-num c-suave">{money(f.interesCents)}</td>
+                  <td className="c-num"><strong>{money(f.capitalCents)}</strong></td>
+                  <td className="c-num">{money(f.saldoCents)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {hasta < credito.amortizacion.length && (
+        <button type="button" className="c-link" onClick={() => setTodas(true)}>
+          Ver las {credito.amortizacion.length} cuotas →
+        </button>
+      )}
+      {todas && credito.amortizacion.length > 12 && (
+        <button type="button" className="c-link" onClick={() => setTodas(false)}>
+          Mostrar solo las de cerca
+        </button>
+      )}
+
+      <p className="c-nota-amort">
+        La cuota del seguro no aparece acá: el seguro no es parte del financiamiento, va
+        aparte dentro de lo que se cobra.
+      </p>
+    </section>
+  );
+}
+
 function LosPagos({
   pagos, credito, corrigiendo, alCorregir,
 }: {
@@ -1318,6 +1431,8 @@ export function FichaFinanciamiento() {
           />
           <div style={{ height: 24 }} />
           <Libreta credito={c} recargar={recargarTodo} />
+          <div style={{ height: 24 }} />
+          <Amortizacion credito={c} pagos={pagos.data} />
         </>
       )}
     </>

@@ -133,5 +133,45 @@ const sinPlazo = { ...(credito as object), termCount: null } as never;
 const nadieSabe = resumenDeCredito(sinPlazo, soloLasPagadas, pagosDeLasPrimeras(14), HOY);
 comprobar("Sin plazo tampoco se inventa un total", nadieSabe.faltaTotalCents, null);
 
+// --- La amortizacion que va a la pantalla ----------------------------------
+
+comprobar("La tabla trae una fila por cuota del plazo", r.amortizacion.length, 60);
+comprobarQue(
+  "Las filas estan numeradas 1..60, en orden",
+  r.amortizacion.every((f, i) => f.numero === i + 1),
+  "numeracion fuera de orden",
+);
+comprobarQue(
+  "Cada fila suma la cuota de financiamiento, sin el seguro",
+  r.amortizacion.every((f) => Math.abs(f.interesCents + f.capitalCents - (CUOTA - SEGURO)) <= 100),
+  "alguna fila no da $482.88",
+);
+comprobar(
+  "El capital de todas las filas suma el capital financiado",
+  r.amortizacion.reduce((t, f) => t + f.capitalCents, 0),
+  2_381_500,
+);
+comprobarQue(
+  "El saldo de cada fila coincide con «si liquida hoy» tras esas cuotas",
+  r.amortizacion.every(
+    (f) =>
+      f.saldoCents ===
+      saldoDeCapital(
+        { capitalCents: 2_381_500, annualRateMilli: 80, plazo: 60, periodicidad: "mensual", modo: "saldos" },
+        f.numero,
+      ),
+  ),
+  "la tabla y el saldo de liquidacion no dicen lo mismo",
+);
+comprobar("Despues de la ultima no queda saldo", r.amortizacion[59]!.saldoCents, 0);
+
+const sinPlan = resumenDeCredito(
+  { ...(credito as object), annualRateMilli: null } as never,
+  calendario(),
+  pagosDeLasPrimeras(4),
+  HOY,
+);
+comprobar("Sin tasa no hay tabla que mostrar, y no se inventa", sinPlan.amortizacion.length, 0);
+
 console.log(fallas === 0 ? "\nTodo bien." : `\n${fallas} fallas.`);
 if (fallas > 0) process.exit(1);

@@ -13,7 +13,7 @@
  */
 
 import type { financings, installments, financingApplications } from "../db/schema-financiamiento.js";
-import { cuotaDelPlan, saldoDeCapital, type DatosDelPlan } from "./amortizacion.js";
+import { cuotaDelPlan, saldoDeCapital, tablaDeAmortizacion, type DatosDelPlan } from "./amortizacion.js";
 
 type Credito = typeof financings.$inferSelect;
 type Cuota = typeof installments.$inferSelect;
@@ -240,6 +240,16 @@ export function resumenDeCredito(
   const cuotaCalculadaCents = plan ? cuotaDelPlan(plan) : null;
 
   /**
+   * El reparto de cada cuota: cuanto se va en intereses y cuanto baja la deuda.
+   *
+   * Es el del CONTRATO, no el del dia en que de verdad pagaron. El sistema no
+   * devenga interes por dia de atraso: cobra la mora fija. Una cuota pagada
+   * tarde aparece aqui con el mismo interes pactado, y la pantalla tiene que
+   * decirlo para que nadie crea que se le cobro de mas.
+   */
+  const amortizacion = plan ? tablaDeAmortizacion(plan) : [];
+
+  /**
    * Cuanto debe de capital si quiere pagar todo hoy.
    *
    * No es sumar las cuotas que faltan: esas traen adentro los intereses de los
@@ -299,6 +309,7 @@ export function resumenDeCredito(
     capitalAbonadoCents,
     favorCents,
     faltaTotalCents,
+    amortizacion,
     /** Lo que el cliente debe hoy si quiere ponerse al dia: lo vencido mas la mora. */
     debeHoyCents: vencidoCents + moraPendienteCents,
     cuotas: vistas,

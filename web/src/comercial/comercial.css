@@ -133,3 +133,13 @@
 
 /* La linea chica de las tarjetas del resumen: contexto, no adorno. */
 #commercial .c-resumen small{display:block;font-size:11.5px;color:var(--muted);margin-top:5px;line-height:1.35}
+
+/* La amortización: la nota que explica el reparto, y las cuotas por venir. */
+#commercial .c-nota-amort{
+  font-size:12.5px;color:var(--muted);line-height:1.5;
+  margin:0 0 14px;max-width:70ch;
+}
+#commercial .c-nota-amort:last-child{margin:14px 0 0}
+#commercial tr.c-porvenir td{color:#7d8780}
+#commercial tr.c-porvenir td strong{font-weight:500}
+#commercial .c-section-head small{color:var(--muted);font-size:12.5px}

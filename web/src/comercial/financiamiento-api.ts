@@ -161,7 +161,25 @@ export type Credito = {
   favorCents: number;
   faltaTotalCents: number | null;
   debeHoyCents: number;
+  /**
+   * Cómo se reparte cada cuota del contrato entre intereses y capital.
+   *
+   * Es el reparto PACTADO, no el del día en que pagaron: el sistema no
+   * devenga interés por día de atraso, cobra la mora fija. Viene vacía si
+   * falta el precio, el plazo o la tasa.
+   */
+  amortizacion: RenglonAmortizacion[];
   cuotas: Cuota[];
+};
+
+export type RenglonAmortizacion = {
+  numero: number;
+  /** Lo que de esa cuota se va en intereses. */
+  interesCents: number;
+  /** Y lo que de verdad baja la deuda. */
+  capitalCents: number;
+  /** Lo que queda debiendo después de pagarla. */
+  saldoCents: number;
 };
 
 export type Aplicacion = { concept: Concepto; amountCents: number; installmentId?: string | null };
