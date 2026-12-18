@@ -158,6 +158,10 @@ const anularSchema = z.object({
   reason: z.string().trim().min(3, "Escribí por qué se anula (al menos unas palabras).").max(500),
 });
 
+const quitarRecibosSchema = z.object({
+  ids: z.array(z.string().uuid()).min(1, "Elegí al menos un pago.").max(200),
+});
+
 const TILDES = "áéíóúüñÁÉÍÓÚÜÑ";
 const LLANAS = "aeiouunAEIOUUN";
 
@@ -992,6 +996,116 @@ export async function financiamientoRoutes(app: FastifyInstance) {
       newValues: { anulado: true, motivo: datos.data.reason },
     });
     return fila;
+  });
+
+  /**
+   * Borrar un pago.
+   *
+   * Anular y borrar no son lo mismo, y hacen falta los dos.
+   *
+   * Se ANULA el cheque que rebotó: hubo plata, dejó de haberla, y el motivo
+   * tiene que quedar escrito porque el cliente va a preguntar por qué le
+   * volvió a subir la deuda.
+   *
+   * Se BORRA el dato que nunca debió existir: el monto mal tecleado hace dos
+   * minutos, el mismo pago cargado dos veces, la fila que entró torcida en una
+   * importación. Pedir un motivo ahí es obligar a alguien a dejar escrito
+   * «me equivoqué» para siempre, al lado de un pago que nunca pasó.
+   *
+   * El borrado es suave y la fila entera queda en la bitácora, así que el
+   * rastro no se pierde: lo que se pierde es el ruido en el estado de cuenta.
+   */
+  app.delete("/recibos/:id", async (req, reply) => {
+    const { id } = req.params as { id: string };
+
+    // El recibo no guarda a qué crédito pertenece: eso vive en sus
+    // aplicaciones. Se busca antes de borrarlo para poder devolver el resumen
+    // ya recalculado y que la pantalla no tenga que adivinar.
+    const [deQuien] = await db
+      .select({ financingId: financingApplications.financingId })
+      .from(financingApplications)
+      .where(eq(financingApplications.receiptId, id))
+      .limit(1);
+
+    const [fila] = await db
+      .update(financingReceipts)
+      .set({ deletedAt: new Date() })
+      .where(and(eq(financingReceipts.id, id), isNull(financingReceipts.deletedAt)))
+      .returning();
+    if (!fila) return reply.code(404).send({ error: "Ese pago no existe o ya estaba borrado." });
+
+    await logActivity(db, {
+      userId: getUserId(req),
+      entity: "financing_receipt",
+      entityId: id,
+      action: "delete",
+      oldValues: fila,
+    });
+
+    const despues = deQuien?.financingId
+      ? await cargarCredito(deQuien.financingId, hoyEnElSalvador())
+      : null;
+    return { ok: true, resumen: despues?.resumen };
+  });
+
+  /**
+   * Borrar varios pagos de un crédito de un golpe.
+   *
+   * De a uno son muchos clics para el caso que de verdad ocurre: una carga que
+   * salió mal y hay que rehacerla entera. Y mientras se borra de a uno, el
+   * estado de cuenta va pasando por saldos que nunca existieron.
+   *
+   * Solo toca los pagos de ESE crédito. Si alguien manda un id de otro, se
+   * salta y se avisa cuántos quedaron fuera, en vez de no hacer nada.
+   */
+  app.post("/financiamientos/:id/recibos/quitar", async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const datos = quitarRecibosSchema.safeParse(req.body);
+    if (!datos.success) return reply.code(400).send({ error: datos.error.issues[0]!.message });
+
+    // Cuáles de los ids mandados son de verdad de este crédito. Se sabe por
+    // las aplicaciones, que es donde vive el vínculo.
+    const filas = await db
+      .selectDistinct({ id: financingReceipts.id })
+      .from(financingReceipts)
+      .innerJoin(
+        financingApplications,
+        eq(financingApplications.receiptId, financingReceipts.id),
+      )
+      .where(
+        and(
+          eq(financingApplications.financingId, id),
+          inArray(financingReceipts.id, datos.data.ids),
+          isNull(financingReceipts.deletedAt),
+        ),
+      );
+    const propios = filas;
+
+    if (!propios.length) {
+      return reply.code(404).send({ error: "Ninguno de esos pagos es de este crédito." });
+    }
+
+    const ids = propios.map((f) => f.id);
+    const borrados = await db
+      .update(financingReceipts)
+      .set({ deletedAt: new Date() })
+      .where(inArray(financingReceipts.id, ids))
+      .returning();
+
+    const userId = getUserId(req);
+    for (const fila of borrados) {
+      await logActivity(db, {
+        userId,
+        entity: "financing_receipt",
+        entityId: fila.id,
+        action: "delete",
+        oldValues: fila,
+      });
+    }
+
+    const ajenos = datos.data.ids.length - ids.length;
+    const despues = await cargarCredito(id, hoyEnElSalvador());
+    return { borrados: ids.length, ajenos, resumen: despues?.resumen };
   });
 
   /**

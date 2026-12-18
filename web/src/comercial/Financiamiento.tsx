@@ -1196,13 +1196,65 @@ function Amortizacion({ credito, pagos }: { credito: Credito; pagos: Pago[] | un
 }
 
 function LosPagos({
-  pagos, credito, corrigiendo, alCorregir,
+  pagos, credito, corrigiendo, alCorregir, recargar,
 }: {
   pagos: Pago[] | undefined;
   credito: Credito;
   corrigiendo: Pago | null;
   alCorregir: (p: Pago) => void;
+  recargar: () => void;
 }) {
+  /**
+   * Marcar varios pagos para borrarlos de un golpe.
+   *
+   * Anular y borrar no son lo mismo. Se anula el cheque que rebotó, y ahí el
+   * motivo importa porque el cliente va a preguntar. Se borra el dato que
+   * nunca debió existir —el monto mal tecleado, el pago cargado dos veces, la
+   * fila que entró torcida en una importación—, y pedir un motivo para eso es
+   * hacer escribir «me equivoqué» al lado de un pago que nunca pasó.
+   *
+   * De a uno no alcanza: cuando una carga sale mal hay que rehacerla entera, y
+   * mientras se borra de a uno el estado de cuenta va pasando por saldos que
+   * nunca existieron.
+   */
+  const [seleccion, setSeleccion] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  const [falla, setFalla] = useState("");
+
+  const lista = pagos ?? [];
+  const marcado = (id: string) => seleccion.has(id);
+  const marcar = (id: string) => {
+    const n = new Set(seleccion);
+    n.has(id) ? n.delete(id) : n.add(id);
+    setSeleccion(n);
+  };
+  const marcarTodos = () =>
+    setSeleccion(seleccion.size === lista.length ? new Set() : new Set(lista.map((p) => p.id)));
+
+  const elegidos = [...seleccion];
+  const nSel = elegidos.length;
+  const montoSel = lista.filter((p) => seleccion.has(p.id)).reduce((t, p) => t + p.amountCents, 0);
+
+  async function borrarSeleccion() {
+    if (busy || !nSel) return;
+    const cuanto = money(montoSel);
+    if (!confirm(
+      `¿Borrar ${nSel === 1 ? "ese pago" : "esos " + nSel + " pagos"}, por ${cuanto} en total?\n\n` +
+      `Las cuotas que cubrían vuelven a quedar debiendo. Esto no es anular: no queda nada en el ` +
+      `estado de cuenta del cliente.`,
+    )) return;
+
+    setBusy(true); setFalla("");
+    try {
+      const r = await api<{ borrados: number; ajenos: number }>(
+        "/financiamientos/" + credito.id + "/recibos/quitar", "POST", { ids: elegidos },
+      );
+      if (r.ajenos > 0) setFalla(`Se borraron ${r.borrados}. Los otros ${r.ajenos} no eran de este crédito.`);
+      setSeleccion(new Set());
+      recargar();
+    } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
+  }
+
   const aQue = (p: Pago) => {
     const partes: string[] = [];
     const cuotas = p.aplicaciones
@@ -1236,10 +1288,31 @@ function LosPagos({
           monto salió mal.
         </Empty>
       ) : (
+        <>
+        <ErrorBox message={falla} />
+        {nSel > 0 && (
+          <div className="c-barra-seleccion">
+            <strong>{nSel === 1 ? "1 pago marcado" : nSel + " pagos marcados"}</strong>
+            <span>{money(montoSel)}</span>
+            <button type="button" className="c-link" onClick={() => setSeleccion(new Set())}>Desmarcar</button>
+            <span className="c-sep" />
+            <button type="button" className="c-peligro" disabled={busy} onClick={borrarSeleccion}>
+              {busy ? "Borrando…" : "Borrar"}
+            </button>
+          </div>
+        )}
         <div className="c-scroll">
           <table>
             <thead>
               <tr>
+                <th style={{ width: 34 }}>
+                  <input
+                    type="checkbox"
+                    aria-label="Marcar todos los pagos"
+                    checked={lista.length > 0 && seleccion.size === lista.length}
+                    onChange={marcarTodos}
+                  />
+                </th>
                 <th>Cuándo</th>
                 <th className="c-num">Cuánto</th>
                 <th>Cómo pagó</th>
@@ -1251,6 +1324,14 @@ function LosPagos({
             <tbody>
               {pagos.map((p) => (
                 <tr key={p.id} style={corrigiendo?.id === p.id ? { background: "#fbf4ef" } : undefined}>
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={"Marcar el pago del " + dia(p.paidOn)}
+                      checked={marcado(p.id)}
+                      onChange={() => marcar(p.id)}
+                    />
+                  </td>
                   <td className="c-nw">{dia(p.paidOn)}</td>
                   <td className="c-num"><strong>{money(p.amountCents)}</strong></td>
                   <td className="c-nw">{p.method ? METODO_PAGO[p.method] : "—"}{p.reference && <small>{p.reference}</small>}</td>
@@ -1266,6 +1347,7 @@ function LosPagos({
             </tbody>
           </table>
         </div>
+        </>
       )}
     </section>
   );
@@ -1428,6 +1510,7 @@ export function FichaFinanciamiento() {
             credito={c}
             corrigiendo={pagoACorregir}
             alCorregir={(p) => { setPagoACorregir(p); window.scrollTo({ top: 0, behavior: "smooth" }); }}
+            recargar={recargarTodo}
           />
           <div style={{ height: 24 }} />
           <Libreta credito={c} recargar={recargarTodo} />
