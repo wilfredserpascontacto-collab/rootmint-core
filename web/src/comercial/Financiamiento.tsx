@@ -411,7 +411,20 @@ function AnotarPago({
       const total = cents(monto);
       if (total <= 0) throw new Error("Escribí cuánto entregó el cliente.");
       if (filas.length === 0) throw new Error("Decí a qué se aplica el pago.");
-      const huerfana = filas.find((a) => (a.concept === "cuota" || a.concept === "mora") && !a.installmentId);
+
+      /**
+       * Los renglones en cero se tiran antes de mirar nada más.
+       *
+       * Aparecen solos: se agrega un renglón para teclear el monto y todavía
+       * dice 0.00. No suman, no restan, y guardados serían una línea en el
+       * estado de cuenta diciendo que a una cuota se le abonaron cero dólares.
+       * Tampoco tiene sentido pedirle al usuario que elija la cuota de un
+       * renglón que no mueve plata.
+       */
+      const utiles = filas.filter((a) => a.amountCents !== 0);
+      if (utiles.length === 0) throw new Error("Todos los renglones están en cero. Decí a qué se aplica el pago.");
+
+      const huerfana = utiles.find((a) => (a.concept === "cuota" || a.concept === "mora") && !a.installmentId);
       if (huerfana) {
         throw new Error(
           "Hay " + money(huerfana.amountCents) + " puestos en «" + CONCEPTO[huerfana.concept] +
@@ -432,7 +445,7 @@ function AnotarPago({
        * estado de cuenta diría «mora pendiente: $0.00» junto a un recargo de
        * $50 cobrado. Dos números verdaderos que juntos no se explican.
        */
-      for (const f of filas) {
+      for (const f of utiles) {
         if (f.concept !== "mora" || !f.installmentId) continue;
         const c = credito.cuotas.find((x) => x.id === f.installmentId);
         if (!c) continue;
@@ -449,7 +462,7 @@ function AnotarPago({
         method: metodo,
         reference: referencia.trim() || null,
         notes: nota.trim() || null,
-        aplicaciones: filas.map((a) => ({
+        aplicaciones: utiles.map((a) => ({
           concept: a.concept,
           amountCents: a.amountCents,
           installmentId: a.installmentId ?? null,

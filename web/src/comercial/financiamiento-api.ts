@@ -276,6 +276,12 @@ export function estadoVisible(
  * Las cuotas diferidas por acuerdo y las condonadas se saltan: si alguien ya
  * dijo «esa me la esperas», el sistema no va a cobrarla por su cuenta.
  */
+/**
+ * Debajo de un dólar, un sobrante no es un abono: es una migaja.
+ * Se queda a favor del cliente en vez de ensuciar la cuota siguiente.
+ */
+const MIGAJA = 100;
+
 export function repartoSugerido(
   credito: Credito,
   montoCents: number,
@@ -337,6 +343,22 @@ export function repartoSugerido(
     // visibles a favor del cliente, que es lo que de verdad son: plata suya.
     const empezada = c.pagadoCents > 0 || c.moraPagadaCents > 0;
     if (!c.vencida && !empezada && resto < falta.total) break;
+
+    /**
+     * Una migaja no abre una cuota.
+     *
+     * Pasa al usar un saldo a favor: se cubre la cuota vieja al centavo y
+     * sobran 58 centavos, que caen sobre la siguiente y la dejan «empezada».
+     * Eso no es un abono, es ruido: una fila en el estado de cuenta diciendo
+     * que el cliente abonó medio dólar, y una cuota que a partir de ahí
+     * admite parciales porque ya figura tocada.
+     *
+     * La regla de arriba ya protege a las cuotas futuras. Esta protege a las
+     * vencidas que todavía nadie tocó. Un parcial de verdad —$500 contra una
+     * cuota de $1,507— pasa sin problema; lo que se detiene es el resto que
+     * no alcanza ni para un dólar. Se queda a favor, que es lo que es.
+     */
+    if (!empezada && resto < MIGAJA && resto < falta.total) break;
 
     for (const [concepto, monto] of [["mora", falta.mora], ["cuota", falta.cuota]] as const) {
       if (resto <= 0 || monto <= 0) continue;
