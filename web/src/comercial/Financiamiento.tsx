@@ -487,7 +487,8 @@ function AnotarPago({
       {credito.favorCents > 0 && credito.cuotas.length > 0 && (
         <div className="c-aviso">
           El cliente tiene {money(credito.favorCents)} a favor sin aplicar. Es dinero suyo que no está
-          bajando la deuda.
+          bajando la deuda. Para repartirlo renglón por renglón está la sección <strong>Saldo a favor</strong>,
+          más abajo.
           <button type="button" className="c-link" disabled={busy} onClick={aplicarFavor} style={{ marginLeft: 10 }}>
             Aplicarlo a las cuotas
           </button>
@@ -1195,6 +1196,186 @@ function Amortizacion({ credito, pagos }: { credito: Credito; pagos: Pago[] | un
   );
 }
 
+/**
+ * El saldo a favor, y qué hacer con él.
+ *
+ * Antes esto era un botón de todo o nada: «aplicar el saldo a las cuotas», y
+ * el sistema decidía a cuáles. Pero la plata a favor es del cliente y casi
+ * siempre hay una conversación detrás —«esos $500 déjelos para la mora de
+ * marzo, el resto abónelo al capital»—, y esa conversación no cabe en un
+ * botón.
+ *
+ * Acá se reparte a mano, renglón por renglón, igual que un pago. La
+ * diferencia es que no entra plata nueva: se mueve la que ya era del cliente.
+ * Por eso el recibo que se guarda es de cero, con un renglón negativo que
+ * vacía la bolsa y los renglones positivos que dicen a dónde fue.
+ */
+function SaldoAFavor({
+  credito, recargar,
+}: {
+  credito: Credito;
+  recargar: () => void;
+}) {
+  const disponible = credito.favorCents;
+
+  /** La cuota más vieja que todavía deba algo: el destino que casi siempre es. */
+  const primeraQueDebe = useMemo(
+    () => [...credito.cuotas].sort((a, b) => a.number - b.number).find((c) => (c.faltanteCents ?? 0) > 0),
+    [credito.cuotas],
+  );
+
+  const filaInicial = (): Aplicacion[] => [{
+    concept: "cuota",
+    installmentId: primeraQueDebe?.id ?? null,
+    amountCents: Math.min(disponible, primeraQueDebe?.faltanteCents ?? disponible),
+  }];
+
+  const [filas, setFilas] = useState<Aplicacion[]>(filaInicial);
+  const [nota, setNota] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [falla, setFalla] = useState("");
+
+  if (disponible <= 0) return null;
+
+  const usado = filas.reduce((t, f) => t + f.amountCents, 0);
+  const resto = disponible - usado;
+
+  const cambiar = (i: number, cambio: Partial<Aplicacion>) =>
+    setFilas(filas.map((f, j) => (j === i ? { ...f, ...cambio } : f)));
+  const quitar = (i: number) => setFilas(filas.filter((_, j) => j !== i));
+  const agregar = () =>
+    setFilas([...filas, { concept: "cuota", installmentId: null, amountCents: Math.max(0, resto) }]);
+
+  /** Repartirlo todo solo, de la cuota más vieja a la más nueva. */
+  const repartirSolo = () =>
+    setFilas(repartoSugerido(credito, disponible).filter((a) => a.concept !== "favor"));
+
+  const etiquetaCuota = (c: Credito["cuotas"][number]) =>
+    "Cuota " + c.number + (c.dueDate ? " · " + dia(c.dueDate) : "") +
+    ((c.faltanteCents ?? 0) > 0 ? " · debe " + money(c.faltanteCents ?? 0) : " · pagada");
+
+  const sinDestino = filas.some(
+    (f) => (f.concept === "cuota" || f.concept === "mora") && !f.installmentId,
+  );
+  const problema =
+    usado <= 0 ? "Decí cuánto del saldo vas a usar."
+    : resto < 0 ? "Estás usando " + money(-resto) + " más de lo que tiene a favor."
+    : sinDestino ? "Hay un renglón de cuota o mora sin decir a cuál."
+    : "";
+
+  async function aplicar() {
+    if (busy || problema) return;
+    if (!confirm(`¿Usar ${money(usado)} del saldo a favor?`)) return;
+    setBusy(true); setFalla("");
+    try {
+      await api("/financiamientos/" + credito.id + "/recibos", "POST", {
+        paidOn: hoySV(),
+        amountCents: 0,
+        method: "otro",
+        notes: nota.trim() || "Se usó el saldo que el cliente tenía a favor.",
+        aplicaciones: [
+          { concept: "favor", amountCents: -usado, installmentId: null },
+          ...filas,
+        ],
+      });
+      setFilas(filaInicial());
+      setNota("");
+      recargar();
+    } catch (err) { setFalla((err as Error).message); } finally { setBusy(false); }
+  }
+
+  return (
+    <section className="c-card c-pad c-favor" aria-label="Saldo a favor del cliente">
+      <div className="c-section-head">
+        <h2>Saldo a favor</h2>
+        <span>Dinero del cliente que todavía no bajó ninguna deuda</span>
+      </div>
+
+      <div className="c-favor-cifras">
+        <div>
+          <small>Tiene a favor</small>
+          <strong>{money(disponible)}</strong>
+        </div>
+        <div>
+          <small>Vas a usar</small>
+          <strong className={usado > disponible ? "c-rojo" : undefined}>{money(usado)}</strong>
+        </div>
+        <div>
+          <small>Le quedaría</small>
+          <strong className={resto < 0 ? "c-rojo" : undefined}>{money(Math.max(0, resto))}</strong>
+        </div>
+      </div>
+
+      <ErrorBox message={falla} />
+
+      <ul className="c-reparto-filas">
+        {filas.map((f, i) => (
+          <li key={i}>
+            <select
+              aria-label="En qué usarlo"
+              value={f.concept}
+              onChange={(e) => cambiar(i, { concept: e.target.value as Concepto })}
+            >
+              <option value="cuota">Abonar a una cuota</option>
+              <option value="mora">Pagar la mora de una cuota</option>
+              <option value="capital">Abonar al capital</option>
+            </select>
+            <select
+              aria-label="Cuál cuota"
+              value={f.installmentId ?? ""}
+              onChange={(e) => cambiar(i, { installmentId: e.target.value || null })}
+            >
+              <option value="">
+                {f.concept === "capital" ? "Sin cuota, al crédito entero" : "— elegí la cuota —"}
+              </option>
+              {credito.cuotas.map((c) => (
+                <option key={c.id} value={c.id}>{etiquetaCuota(c)}</option>
+              ))}
+            </select>
+            <input
+              aria-label="Cuánto"
+              inputMode="decimal"
+              className="c-num"
+              value={(f.amountCents / 100).toFixed(2)}
+              onChange={(e) => {
+                const v = centsOrNull(e.target.value);
+                if (v !== null) cambiar(i, { amountCents: v });
+              }}
+            />
+            {filas.length > 1 && (
+              <button type="button" className="c-link" onClick={() => quitar(i)}>Quitar</button>
+            )}
+          </li>
+        ))}
+      </ul>
+
+      <div className="c-reparto-pie">
+        <span className={problema ? "c-rojo" : "c-success"}>
+          {problema || "Cuadra: " + money(usado)}
+        </span>
+        <button type="button" className="c-link" onClick={agregar}>+ Agregar renglón</button>
+        <button type="button" className="c-link" onClick={repartirSolo}>
+          Repartirlo todo en las cuotas más viejas
+        </button>
+      </div>
+
+      <div className="c-favor-pie">
+        <Field label="Nota">
+          <input
+            value={nota}
+            onChange={(e) => setNota(e.target.value)}
+            placeholder="Por qué se usó así. Opcional."
+            maxLength={1000}
+          />
+        </Field>
+        <button className="c-primary" disabled={busy || !!problema} onClick={aplicar}>
+          {busy ? "Aplicando…" : "Usar " + money(usado)}
+        </button>
+      </div>
+    </section>
+  );
+}
+
 function LosPagos({
   pagos, credito, corrigiendo, alCorregir, recargar,
 }: {
@@ -1512,6 +1693,8 @@ export function FichaFinanciamiento() {
             alCorregir={(p) => { setPagoACorregir(p); window.scrollTo({ top: 0, behavior: "smooth" }); }}
             recargar={recargarTodo}
           />
+          <div style={{ height: 24 }} />
+          <SaldoAFavor credito={c} recargar={recargarTodo} />
           <div style={{ height: 24 }} />
           <Libreta credito={c} recargar={recargarTodo} />
           <div style={{ height: 24 }} />

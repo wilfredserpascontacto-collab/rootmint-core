@@ -143,3 +143,20 @@
 #commercial tr.c-porvenir td{color:#7d8780}
 #commercial tr.c-porvenir td strong{font-weight:500}
 #commercial .c-section-head small{color:var(--muted);font-size:12.5px}
+
+/* ---- Saldo a favor ---- */
+.c-favor-cifras{
+  display:flex;flex-wrap:wrap;gap:1px;background:var(--linea,#e4e7e2);
+  border:1px solid var(--linea,#e4e7e2);border-radius:6px;overflow:hidden;margin-bottom:16px;
+}
+.c-favor-cifras > div{
+  flex:1;min-width:140px;background:#fff;padding:12px 16px;
+  display:flex;flex-direction:column;gap:3px;
+}
+.c-favor-cifras small{font-size:.74rem;letter-spacing:.06em;text-transform:uppercase;color:#79837c}
+.c-favor-cifras strong{font-size:1.3rem;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.c-favor-pie{
+  display:flex;align-items:flex-end;gap:14px;flex-wrap:wrap;margin-top:16px;
+  padding-top:16px;border-top:1px solid var(--linea,#e4e7e2);
+}
+.c-favor-pie > :first-child{flex:1;min-width:220px}
